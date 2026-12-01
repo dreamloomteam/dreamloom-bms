@@ -90,6 +90,8 @@ export async function GET(request: NextRequest) {
     const search = (searchParams.get('search') || '').toLowerCase().trim();
     const txType = searchParams.get('txType') || 'ALL';
     const memberIdParam = searchParams.get('memberId') || 'All';
+    const sortOrder: 'asc' | 'desc' = searchParams.get('sortOrder') === 'desc' ? 'desc' : 'asc';
+    const sortOrderLabel = sortOrder === 'desc' ? 'Newest to Oldest' : 'Oldest to Newest';
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'Dreamloom Financial BMS';
@@ -102,7 +104,11 @@ export async function GET(request: NextRequest) {
         prisma.bankStatementTransaction.findMany({
           where: { status: 'Approved' },
           include: { statementImport: { select: { fileName: true, fileType: true } } },
-          orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }],
+          orderBy: [
+            { transactionDate: sortOrder },
+            { statementOrder: sortOrder },
+            { id: sortOrder },
+          ],
         }),
       ]);
 
@@ -125,7 +131,7 @@ export async function GET(request: NextRequest) {
       ws.mergeCells('A1:I1');
       ws.getCell('A1').font = { name: FONT_FAMILY, size: 14, bold: true, color: { argb: BRAND_GREEN_ARGB } };
       ws.getRow(1).height = 28;
-      ws.addRow([`Generated: ${generatedAt} | Filter: Type=${txType}, Month=${month}, Year=${year}${exactDate ? `, Date=${exactDate}` : ''}`]);
+      ws.addRow([`Generated: ${generatedAt} | Sort: ${sortOrderLabel} | Filter: Type=${txType}, Month=${month}, Year=${year}${exactDate ? `, Date=${exactDate}` : ''}`]);
       ws.addRow(['Accounting Note: Bank debits represent money leaving the company bank account and are strictly separated from member deposits and credits.']);
       ws.addRow([]);
 

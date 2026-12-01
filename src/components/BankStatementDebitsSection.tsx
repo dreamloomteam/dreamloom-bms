@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Upload, FileSpreadsheet, FileText, Search, Calendar, CheckCircle2,
   AlertTriangle, Trash2, Edit3, Check, X, RotateCw, ArrowDownRight,
   ArrowUpRight, History, ShieldCheck, Filter, ExternalLink, Info,
-  Landmark, TrendingDown, Layers, Eye
+  Landmark, TrendingDown, Layers, Eye, ArrowUpDown, ArrowUp, ArrowDown,
+  ChevronLeft, ChevronRight
 } from 'lucide-react';
 import {
   ALL_MONTHS,
@@ -26,6 +27,8 @@ export interface BankStatementImportRecord {
   fileUrl?: string | null;
   bankAccount?: string | null;
   statementPeriod?: string | null;
+  openingBalance?: number | null;
+  closingBalance?: number | null;
   totalRowsExtracted: number;
   approvedCount: number;
   excludedCount: number;
@@ -43,6 +46,7 @@ export interface BankStatementImportRecord {
 export interface BankStatementTxnRecord {
   id: string;
   importId: string;
+  statementOrder?: number;
   transactionDate: string;
   transactionDateStr: string;
   description: string;
@@ -89,6 +93,7 @@ export interface BankStatementMetrics {
 
 interface ParsedPreviewRow {
   tempId: string;
+  statementOrder?: number;
   transactionDateStr: string;
   description: string;
   reference: string | null;
@@ -102,6 +107,8 @@ interface ParsedPreviewRow {
   isDuplicateInDb?: boolean;
   isDuplicateInFile?: boolean;
   duplicateReason?: string | null;
+  needsManualReview?: boolean;
+  reviewNote?: string | null;
   approved: boolean;
 }
 
@@ -113,6 +120,8 @@ interface ParsedPreviewState {
   fileUrl?: string | null;
   bankAccount: string | null;
   statementPeriod: string | null;
+  openingBalance?: number | null;
+  closingBalance?: number | null;
   isDuplicateFile: boolean;
   existingImport: any | null;
   dbDuplicateCount: number;
@@ -137,6 +146,19 @@ interface Props {
 const fmtCurrency = (val: number, cur = 'KES') =>
   `${cur} ${Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+/**
+ * Parses actual transaction date into a numeric UTC epoch timestamp (never alphabetical string sorting).
+ */
+function parseTxnDateTimestamp(dateStr?: string | null, isoFallback?: string | null): number {
+  const s = (dateStr || '').trim();
+  const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymd) {
+    return Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+  }
+  const parsed = new Date(isoFallback || s || 0).getTime();
+  return isNaN(parsed) ? 0 : parsed;
+}
+
 export default function BankStatementDebitsSection({
   imports,
   transactions,
@@ -159,15 +181,23 @@ export default function BankStatementDebitsSection({
   const [previewFilter, setPreviewFilter] = useState<'ALL' | 'DEBIT' | 'CREDIT' | 'DUPLICATES'>('ALL');
   const [editingPreviewId, setEditingPreviewId] = useState<string | null>(null);
 
-  // Saved Table Filters
+  // Saved Table Filters, Chronological Sorting (Default: Oldest to Newest) & Pagination
   const [searchQuery, setSearchQuery] = useState('');
   const [filterExactDate, setFilterExactDate] = useState('');
   const [filterMonth, setFilterMonth] = useState<string>('All');
   const [filterYear, setFilterYear] = useState<number | string>('All');
-  const [filterType, setFilterType] = useState<'DEBIT' | 'CREDIT' | 'ALL'>('DEBIT');
+  const [filterType, setFilterType] = useState<'DEBIT' | 'CREDIT' | 'ALL'>('ALL');
   const [filterImportId, setFilterImportId] = useState<string>('All');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [pageSize, setPageSize] = useState<number>(25);
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [showImportHistory, setShowImportHistory] = useState(false);
   const [showPeriodBreakdown, setShowPeriodBreakdown] = useState<'none' | 'daily' | 'monthly' | 'yearly'>('none');
+
+  // Reset to page 1 whenever filters, search, sort order, or page size changes
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterExactDate, filterMonth, filterYear, filterType, filterImportId, sortOrder, pageSize]);
 
   // Edit Saved Transaction Modal
   const [editingTxn, setEditingTxn] = useState<BankStatementTxnRecord | null>(null);
@@ -208,6 +238,15 @@ export default function BankStatementDebitsSection({
       if (!res.ok || !json.success) {
         setParseError(json.error || 'Failed to parse bank statement.');
         return;
+      }
+
+      // Ensure preview transactions are sorted chronologically Oldest to Newest while preserving statementOrder
+      if (json.data?.transactions && Array.isArray(json.data.transactions)) {
+        json.data.transactions = [...json.data.transactions].sort((a: ParsedPreviewRow, b: ParsedPreviewRow) => {
+          const diff = parseTxnDateTimestamp(a.transactionDateStr) - parseTxnDateTimestamp(b.transactionDateStr);
+          if (diff !== 0) return diff;
+          return (a.statementOrder ?? 0) - (b.statementOrder ?? 0);
+        });
       }
 
       setPreview(json.data);
@@ -333,6 +372,8 @@ export default function BankStatementDebitsSection({
           fileUrl: preview.fileUrl || null,
           bankAccount: preview.bankAccount || uploadBankAccount || null,
           statementPeriod: preview.statementPeriod || uploadStatementPeriod || null,
+          openingBalance: preview.openingBalance ?? null,
+          closingBalance: preview.closingBalance ?? null,
           transactions: preview.transactions,
         }),
       });
@@ -345,7 +386,8 @@ export default function BankStatementDebitsSection({
 
       setPreview(null);
       setEditingPreviewId(null);
-      setStatusBanner({ type: 'success', text: json.message || 'Statement transactions saved permanently!' });
+      setSortOrder('asc'); // Automatically display newly imported statement Oldest to Newest
+      setStatusBanner({ type: 'success', text: json.message || 'Statement transactions saved permanently in chronological order!' });
       await onRefresh();
     } catch (err: any) {
       setStatusBanner({ type: 'error', text: err.message || 'Error saving statement.' });
@@ -354,9 +396,9 @@ export default function BankStatementDebitsSection({
     }
   };
 
-  // Filtered Saved Transactions
+  // Filtered & Chronologically Sorted Saved Transactions
   const filteredTransactions = useMemo(() => {
-    return transactions.filter(t => {
+    const matched = transactions.filter(t => {
       if (filterType !== 'ALL' && t.transactionType !== filterType) return false;
       if (filterImportId !== 'All' && t.importId !== filterImportId) return false;
       if (filterExactDate && t.transactionDateStr !== filterExactDate) return false;
@@ -370,7 +412,39 @@ export default function BankStatementDebitsSection({
       }
       return true;
     });
-  }, [transactions, filterType, filterImportId, filterExactDate, filterMonth, filterYear, searchQuery]);
+
+    const dir = sortOrder === 'asc' ? 1 : -1;
+    return [...matched].sort((a, b) => {
+      const timeA = parseTxnDateTimestamp(a.transactionDateStr, a.transactionDate);
+      const timeB = parseTxnDateTimestamp(b.transactionDateStr, b.transactionDate);
+      if (timeA !== timeB) return (timeA - timeB) * dir;
+      // Preserve original bank statement sequence for multiple transactions on the same date
+      const orderA = a.statementOrder ?? 0;
+      const orderB = b.statementOrder ?? 0;
+      if (orderA !== orderB) return (orderA - orderB) * dir;
+      return a.id.localeCompare(b.id) * dir;
+    });
+  }, [transactions, filterType, filterImportId, filterExactDate, filterMonth, filterYear, searchQuery, sortOrder]);
+
+  // Pagination slice over sorted & filtered transactions
+  const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredTransactions.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedTransactions = useMemo(() => {
+    if (pageSize === 0) return filteredTransactions;
+    const startIdx = (safeCurrentPage - 1) * pageSize;
+    return filteredTransactions.slice(startIdx, startIdx + pageSize);
+  }, [filteredTransactions, pageSize, safeCurrentPage]);
+
+  const pageStartDisplay = filteredTransactions.length === 0 ? 0 : (pageSize === 0 ? 1 : (safeCurrentPage - 1) * pageSize + 1);
+  const pageEndDisplay = pageSize === 0 ? filteredTransactions.length : Math.min(safeCurrentPage * pageSize, filteredTransactions.length);
+
+  // Active import reference (for quick access to original statement & closing balance)
+  const activeReferenceImport = useMemo(() => {
+    if (filterImportId !== 'All') {
+      return imports.find(imp => imp.id === filterImportId) || null;
+    }
+    return imports[0] || null;
+  }, [imports, filterImportId]);
 
   // Dynamic Totals for Filtered View + Daily / Monthly / Yearly Debit Totals
   const filteredTotals = useMemo(() => {
@@ -523,7 +597,7 @@ export default function BankStatementDebitsSection({
     }
   };
 
-  // Exports
+  // Exports (preserve active chronological sortOrder & filters across full matching set)
   const handleExportExcel = () => {
     const params = new URLSearchParams({
       reportType: 'bank-debits',
@@ -532,6 +606,7 @@ export default function BankStatementDebitsSection({
       year: String(filterYear),
       date: filterExactDate,
       search: searchQuery,
+      sortOrder,
     });
     window.location.href = `/api/deposits/reports?${params.toString()}`;
   };
@@ -548,6 +623,7 @@ export default function BankStatementDebitsSection({
     await exportBankDebitsPDF({
       rows: filteredTransactions,
       filterLabel,
+      sortLabel: sortOrder === 'asc' ? 'Oldest to Newest' : 'Newest to Oldest',
       totalDebits: filteredTotals.debits,
       totalCredits: filteredTotals.credits,
       dailyDebits: filteredTotals.dayDebitTotal,
@@ -1203,10 +1279,11 @@ export default function BankStatementDebitsSection({
                 <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] font-bold">
                   <tr>
                     <th className="p-2.5">Batch ID</th>
-                    <th className="p-2.5">File Name</th>
+                    <th className="p-2.5">File Name &amp; Status</th>
                     <th className="p-2.5">Account / Period</th>
                     <th className="p-2.5 text-right">Debits</th>
                     <th className="p-2.5 text-right">Credits</th>
+                    <th className="p-2.5 text-right">Balances</th>
                     <th className="p-2.5">Imported By</th>
                     <th className="p-2.5 text-center">Actions</th>
                   </tr>
@@ -1216,7 +1293,14 @@ export default function BankStatementDebitsSection({
                     <tr key={imp.id} className="hover:bg-slate-50/70">
                       <td className="p-2.5 font-mono font-bold text-slate-700">{imp.id}</td>
                       <td className="p-2.5 font-semibold text-slate-900">
-                        <div>{imp.fileName}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span>{imp.fileName}</span>
+                          {imp.status && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[#0A5C36] text-[9px] font-bold">
+                              {imp.status}
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[10px] text-slate-500 uppercase">
                           {imp.fileType} • {imp.approvedCount} saved / {imp.excludedCount} excluded
                         </span>
@@ -1232,6 +1316,14 @@ export default function BankStatementDebitsSection({
                       <td className="p-2.5 text-right font-mono font-bold text-emerald-700">
                         {fmtCurrency(imp.totalCreditAmount, selectedCurrency)}
                         <div className="text-[10px] text-slate-500 font-sans">{imp.creditCount} txn(s)</div>
+                      </td>
+                      <td className="p-2.5 text-right font-mono text-slate-700 whitespace-nowrap">
+                        <div className="text-[10px] text-slate-500">
+                          Open: {imp.openingBalance !== null && imp.openingBalance !== undefined ? fmtCurrency(imp.openingBalance, selectedCurrency) : '-'}
+                        </div>
+                        <div className="font-bold text-[#064E3B]">
+                          Close: {imp.closingBalance !== null && imp.closingBalance !== undefined ? fmtCurrency(imp.closingBalance, selectedCurrency) : '-'}
+                        </div>
                       </td>
                       <td className="p-2.5 text-slate-600">
                         <div>{imp.importedBy}</div>
@@ -1256,10 +1348,10 @@ export default function BankStatementDebitsSection({
                               href={imp.fileUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="p-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200"
-                              title="Download Original Statement File"
+                              className="px-2 py-1 rounded-lg bg-slate-100 text-slate-800 hover:bg-slate-200 border border-slate-200 text-[10px] font-bold inline-flex items-center gap-1"
+                              title="Open Original Reference Statement PDF"
                             >
-                              <ExternalLink className="w-3.5 h-3.5" />
+                              <ExternalLink className="w-3 h-3" /> Original PDF
                             </a>
                           )}
                           <button
@@ -1289,11 +1381,22 @@ export default function BankStatementDebitsSection({
               <TrendingDown className="w-4 h-4 text-rose-600" /> Saved Bank Statement &amp; Debit Records
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Permanent database ledger of bank account debits and credits imported from verified statements.
+              Permanent chronological ledger of bank account debits and credits reconciled against verified statements.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {activeReferenceImport?.fileUrl && (
+              <a
+                href={activeReferenceImport.fileUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-[#0A5C36] rounded-xl text-xs font-bold flex items-center gap-1.5 border border-emerald-200 transition"
+                title="View Original Bank Statement PDF Reference"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> View Original Statement PDF
+              </a>
+            )}
             <button
               type="button"
               onClick={onRefresh}
@@ -1318,8 +1421,32 @@ export default function BankStatementDebitsSection({
           </div>
         </div>
 
-        {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-3 border-t border-slate-100">
+        {/* Verified Statement Balance Reference Strip */}
+        {activeReferenceImport && (activeReferenceImport.openingBalance !== null && activeReferenceImport.openingBalance !== undefined || activeReferenceImport.closingBalance !== null && activeReferenceImport.closingBalance !== undefined) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-950">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="font-extrabold text-[#0A5C36] flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" /> {activeReferenceImport.id} ({activeReferenceImport.statementPeriod || activeReferenceImport.fileName})
+              </span>
+              {activeReferenceImport.openingBalance !== null && activeReferenceImport.openingBalance !== undefined && (
+                <span>
+                  Opening Balance: <strong className="font-mono">{fmtCurrency(activeReferenceImport.openingBalance, selectedCurrency)}</strong>
+                </span>
+              )}
+              {activeReferenceImport.closingBalance !== null && activeReferenceImport.closingBalance !== undefined && (
+                <span>
+                  Closing Balance: <strong className="font-mono text-[#064E3B]">{fmtCurrency(activeReferenceImport.closingBalance, selectedCurrency)}</strong>
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-[#0A5C36]">
+              {activeReferenceImport.status}
+            </span>
+          </div>
+        )}
+
+        {/* Filters & Chronological Date Sort Controls */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 pt-3 border-t border-slate-100">
           <div className="relative lg:col-span-2">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
             <input
@@ -1333,13 +1460,28 @@ export default function BankStatementDebitsSection({
 
           <div>
             <select
+              aria-label="Filter by transaction type"
               value={filterType}
               onChange={e => setFilterType(e.target.value as 'DEBIT' | 'CREDIT' | 'ALL')}
               className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-bold focus:outline-none focus:border-emerald-500"
             >
+              <option value="ALL">All Statement Records</option>
               <option value="DEBIT">Debits Only (Money Out)</option>
               <option value="CREDIT">Credits Only (Money In)</option>
-              <option value="ALL">All Statement Records</option>
+            </select>
+          </div>
+
+          <div>
+            <select
+              aria-label="Sort transactions by date"
+              data-testid="bank-statement-sort-select"
+              value={sortOrder}
+              onChange={e => setSortOrder(e.target.value as 'asc' | 'desc')}
+              className="w-full bg-emerald-50 border border-emerald-300 text-[#064E3B] rounded-xl px-2.5 py-1.5 text-xs font-bold focus:outline-none focus:border-[#0A5C36]"
+              title="Sort transactions chronologically by actual transaction date"
+            >
+              <option value="asc">Date: Oldest to Newest</option>
+              <option value="desc">Date: Newest to Oldest</option>
             </select>
           </div>
 
@@ -1390,7 +1532,7 @@ export default function BankStatementDebitsSection({
           </div>
         </div>
 
-        {(filterImportId !== 'All' || filterExactDate || filterMonth !== 'All' || filterYear !== 'All' || searchQuery) && (
+        {(filterImportId !== 'All' || filterExactDate || filterMonth !== 'All' || filterYear !== 'All' || searchQuery || filterType !== 'ALL') && (
           <div className="flex items-center gap-2 text-xs">
             <span className="text-slate-500">Active filters applied.</span>
             <button
@@ -1401,6 +1543,7 @@ export default function BankStatementDebitsSection({
                 setFilterMonth('All');
                 setFilterYear('All');
                 setFilterImportId('All');
+                setFilterType('ALL');
               }}
               className="text-[#0A5C36] font-bold hover:underline"
             >
@@ -1416,7 +1559,21 @@ export default function BankStatementDebitsSection({
           <table className="w-full text-left text-xs text-slate-800">
             <thead className="bg-rose-50 border-b border-rose-200/80 text-rose-900 uppercase text-[10px] font-bold tracking-wider">
               <tr>
-                <th className="p-3.5">Date</th>
+                <th className="p-3.5">
+                  <button
+                    type="button"
+                    onClick={() => setSortOrder(prev => (prev === 'asc' ? 'desc' : 'asc'))}
+                    className="inline-flex items-center gap-1 uppercase font-bold text-rose-900 hover:text-[#0A5C36] transition cursor-pointer"
+                    title={`Currently sorted ${sortOrder === 'asc' ? 'Oldest to Newest' : 'Newest to Oldest'} — click to reverse`}
+                  >
+                    <span>Date</span>
+                    {sortOrder === 'asc' ? (
+                      <ArrowUp className="w-3.5 h-3.5 text-[#0A5C36]" />
+                    ) : (
+                      <ArrowDown className="w-3.5 h-3.5 text-[#0A5C36]" />
+                    )}
+                  </button>
+                </th>
                 <th className="p-3.5">Type</th>
                 <th className="p-3.5">Description / Details</th>
                 <th className="p-3.5">Reference</th>
@@ -1428,7 +1585,7 @@ export default function BankStatementDebitsSection({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredTransactions.length === 0 ? (
+              {paginatedTransactions.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="p-10 text-center text-slate-500">
                     <div className="font-semibold text-slate-700 mb-1">No bank statement transactions found.</div>
@@ -1438,14 +1595,16 @@ export default function BankStatementDebitsSection({
                   </td>
                 </tr>
               ) : (
-                filteredTransactions.map((tx, idx) => (
+                paginatedTransactions.map((tx, idx) => (
                   <tr
                     key={tx.id}
                     className={`${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'} hover:bg-rose-50/30 transition-colors`}
                   >
                     <td className="p-3.5 font-mono font-semibold whitespace-nowrap">
                       <div>{tx.transactionDateStr}</div>
-                      <span className="text-[10px] text-slate-400 font-normal">{tx.id}</span>
+                      <span className="text-[10px] text-slate-400 font-normal">
+                        {tx.statementOrder ? `#${tx.statementOrder} • ` : ''}{tx.id}
+                      </span>
                     </td>
                     <td className="p-3.5 whitespace-nowrap">
                       <span
@@ -1510,7 +1669,7 @@ export default function BankStatementDebitsSection({
               <tfoot className="bg-[#E6F4EA] border-t-2 border-emerald-200 font-mono text-xs font-black text-[#064E3B]">
                 <tr>
                   <td colSpan={4} className="p-3.5 font-sans">
-                    TOTAL ({filteredTransactions.length} transaction(s))
+                    TOTAL ({filteredTransactions.length} matching transaction(s))
                   </td>
                   <td className="p-3.5 text-right text-rose-800 whitespace-nowrap">
                     {fmtCurrency(filteredTotals.debits, selectedCurrency)}
@@ -1524,6 +1683,63 @@ export default function BankStatementDebitsSection({
             )}
           </table>
         </div>
+
+        {/* Pagination & Chronological Sort Status Footer */}
+        {filteredTransactions.length > 0 && (
+          <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Showing <strong className="text-slate-900">{pageStartDisplay}–{pageEndDisplay}</strong> of{' '}
+                <strong className="text-slate-900">{filteredTransactions.length}</strong> transaction(s)
+              </span>
+              <span className="text-slate-300">•</span>
+              <span className="font-semibold text-[#0A5C36]">
+                Order: {sortOrder === 'asc' ? 'Oldest to Newest' : 'Newest to Oldest'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                <span>Rows:</span>
+                <select
+                  aria-label="Rows per page"
+                  value={pageSize}
+                  onChange={e => setPageSize(Number(e.target.value))}
+                  className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 focus:outline-none focus:border-[#0A5C36]"
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                  <option value={0}>All</option>
+                </select>
+              </label>
+
+              {pageSize !== 0 && totalPages > 1 && (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={safeCurrentPage <= 1}
+                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                  </button>
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#064E3B] font-bold">
+                    Page {safeCurrentPage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeCurrentPage >= totalPages}
+                    onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Next <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 7. EDIT SAVED TRANSACTION MODAL */}

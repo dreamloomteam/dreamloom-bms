@@ -492,6 +492,8 @@ model BankStatementImport {
   creditCount        Int                        @default(0)
   totalDebitAmount   Float                      @default(0.0)
   totalCreditAmount  Float                      @default(0.0)
+  openingBalance     Float?
+  closingBalance     Float?
   status             String                     @default("Completed")
   importedBy         String
   importedByEmail    String?
@@ -508,6 +510,7 @@ model BankStatementTransaction {
   statementImport      BankStatementImport @relation(fields: [importId], references: [id], onDelete: Cascade)
   transactionDate      DateTime
   transactionDateStr   String
+  statementOrder       Int                 @default(0)
   description          String
   reference            String?
   transactionType      String
@@ -529,7 +532,7 @@ model BankStatementTransaction {
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
 
-  @@index([transactionDate])
+  @@index([transactionDate, statementOrder])
   @@index([transactionType])
   @@index([importId])
   @@index([reference])

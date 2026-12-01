@@ -43,6 +43,7 @@ function fmtMoney(n: number): string {
 export async function exportBankDebitsPDF(params: {
   rows: BankDebitPdfRow[];
   filterLabel: string;
+  sortLabel?: string;
   totalDebits: number;
   totalCredits: number;
   dailyDebits: number;
@@ -65,7 +66,11 @@ export async function exportBankDebitsPDF(params: {
   doc.text('DREAMLOOM HOLDING LIMITED — BANK STATEMENT & DEBIT RECORDS', 14, 12);
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Official Bank Account Outflow Register | Filter: ${params.filterLabel} | Generated: ${generated}`, 14, 19);
+  doc.text(
+    `Official Bank Account Outflow Register | Sort: ${params.sortLabel || 'Oldest to Newest'} | Filter: ${params.filterLabel} | Generated: ${generated}`,
+    14,
+    19
+  );
 
   // KPI Summary Strip
   doc.setTextColor(15, 23, 42);

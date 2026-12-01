@@ -87,6 +87,9 @@ export async function GET(request: Request) {
 
     await ensureDatabaseSchema();
 
+    const { searchParams } = new URL(request.url);
+    const sortOrder: 'asc' | 'desc' = searchParams.get('sortOrder') === 'desc' ? 'desc' : 'asc';
+
     const [imports, transactions, activeDeposits] = await Promise.all([
       prisma.bankStatementImport.findMany({
         orderBy: { createdAt: 'desc' },
@@ -104,7 +107,11 @@ export async function GET(request: Request) {
             },
           },
         },
-        orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }],
+        orderBy: [
+          { transactionDate: sortOrder },
+          { statementOrder: sortOrder },
+          { id: sortOrder },
+        ],
       }),
       prisma.deposit.findMany({
         where: { isReversed: false },
@@ -342,6 +349,8 @@ export async function POST(request: Request) {
         fileUrl,
         bankAccount,
         statementPeriod,
+        openingBalance,
+        closingBalance,
         transactions,
         notes,
       } = body;
@@ -381,6 +390,7 @@ export async function POST(request: Request) {
       // Prepare rows and recompute deterministic dedupFingerprint after any admin edits
       const prepared: Array<{
         id: string;
+        statementOrder: number;
         transactionDate: Date;
         transactionDateStr: string;
         description: string;
@@ -398,9 +408,10 @@ export async function POST(request: Request) {
       let skippedDuplicates = 0;
 
       const batchPrefix = `BSI-${Date.now().toString().slice(-6)}`;
-      let seq = 1;
+      const idStamp = Date.now().toString().slice(-6);
 
-      for (const row of approvedRows) {
+      for (let idx = 0; idx < approvedRows.length; idx++) {
+        const row = approvedRows[idx];
         const txType: 'DEBIT' | 'CREDIT' = String(row.transactionType || 'DEBIT').toUpperCase() === 'CREDIT' ? 'CREDIT' : 'DEBIT';
         const debitAmt = txType === 'DEBIT' ? Math.round((Number(row.debitAmount) || 0) * 100) / 100 : 0;
         const creditAmt = txType === 'CREDIT' ? Math.round((Number(row.creditAmount) || 0) * 100) / 100 : 0;
@@ -421,6 +432,7 @@ export async function POST(request: Request) {
         const bal = row.balanceAfter !== null && row.balanceAfter !== undefined && row.balanceAfter !== ''
           ? Math.round(Number(row.balanceAfter) * 100) / 100
           : null;
+        const origOrder = Number(row.statementOrder) > 0 ? Number(row.statementOrder) : idx + 1;
 
         const fp = computeTransactionFingerprint({
           transactionDateStr: dateStr,
@@ -429,6 +441,7 @@ export async function POST(request: Request) {
           reference: ref,
           description: desc,
           bankAccount: row.bankAccount || bankAccount || null,
+          balanceAfter: bal !== null && !isNaN(bal) ? bal : null,
         });
 
         if (inBatchFingerprints.has(fp)) {
@@ -438,7 +451,8 @@ export async function POST(request: Request) {
         inBatchFingerprints.add(fp);
 
         prepared.push({
-          id: `BST-${Date.now().toString().slice(-6)}-${String(seq++).padStart(3, '0')}`,
+          id: '',
+          statementOrder: origOrder,
           transactionDate: toUTCDate(dateStr),
           transactionDateStr: dateStr,
           description: desc,
@@ -452,6 +466,18 @@ export async function POST(request: Request) {
           dedupFingerprint: fp,
         });
       }
+
+      // Automatically sort chronologically (Oldest to Newest) by actual transactionDate,
+      // preserving original same-day statement order via statementOrder
+      prepared.sort((a, b) => {
+        const diff = a.transactionDate.getTime() - b.transactionDate.getTime();
+        if (diff !== 0) return diff;
+        return a.statementOrder - b.statementOrder;
+      });
+      prepared.forEach((item, i) => {
+        item.statementOrder = i + 1;
+        item.id = `BST-${idStamp}-${String(i + 1).padStart(3, '0')}`;
+      });
 
       // Filter out any rows already present in DB by dedupFingerprint
       const existingInDb = await prisma.bankStatementTransaction.findMany({
@@ -493,6 +519,15 @@ export async function POST(request: Request) {
         }
       }
 
+      const parsedOpeningBal =
+        openingBalance !== null && openingBalance !== undefined && openingBalance !== '' && !isNaN(Number(openingBalance))
+          ? Math.round(Number(openingBalance) * 100) / 100
+          : null;
+      const parsedClosingBal =
+        closingBalance !== null && closingBalance !== undefined && closingBalance !== '' && !isNaN(Number(closingBalance))
+          ? Math.round(Number(closingBalance) * 100) / 100
+          : uniqueToInsert[uniqueToInsert.length - 1]?.balanceAfter ?? null;
+
       const importId = batchPrefix;
 
       const savedImport = await prisma.$transaction(async (tx) => {
@@ -506,6 +541,8 @@ export async function POST(request: Request) {
             fileUrl: fileUrl || null,
             bankAccount: bankAccount || null,
             statementPeriod: statementPeriod || null,
+            openingBalance: parsedOpeningBal,
+            closingBalance: parsedClosingBal,
             totalRowsExtracted: transactions.length,
             approvedCount: uniqueToInsert.length,
             excludedCount: excludedCount + skippedDuplicates,
@@ -524,6 +561,7 @@ export async function POST(request: Request) {
           data: uniqueToInsert.map(item => ({
             id: item.id,
             importId: createdImport.id,
+            statementOrder: item.statementOrder,
             transactionDate: item.transactionDate,
             transactionDateStr: item.transactionDateStr,
             description: item.description,
@@ -558,6 +596,8 @@ export async function POST(request: Request) {
           fileType: savedImport.fileType,
           bankAccount: savedImport.bankAccount || '-',
           statementPeriod: savedImport.statementPeriod || '-',
+          openingBalance: savedImport.openingBalance,
+          closingBalance: savedImport.closingBalance,
           approvedCount: uniqueToInsert.length,
           debitCount,
           creditCount,
@@ -565,13 +605,13 @@ export async function POST(request: Request) {
           totalCreditAmount: savedImport.totalCreditAmount,
           skippedDuplicates,
         },
-        remarks: `Imported bank statement '${savedImport.fileName}' (${debitCount} debits totaling KES ${savedImport.totalDebitAmount.toLocaleString()}, ${creditCount} credits totaling KES ${savedImport.totalCreditAmount.toLocaleString()}).`,
+        remarks: `Imported bank statement '${savedImport.fileName}' (${debitCount} debits totaling KES ${savedImport.totalDebitAmount.toLocaleString()}, ${creditCount} credits totaling KES ${savedImport.totalCreditAmount.toLocaleString()}). Sorted chronologically Oldest to Newest.`,
       });
 
       return NextResponse.json(
         {
           success: true,
-          message: `Successfully saved ${uniqueToInsert.length} approved statement transactions (${debitCount} debits, ${creditCount} credits)${skippedDuplicates > 0 ? `. Skipped ${skippedDuplicates} duplicate row(s).` : '.'}`,
+          message: `Successfully saved ${uniqueToInsert.length} approved statement transactions (${debitCount} debits, ${creditCount} credits) sorted chronologically${skippedDuplicates > 0 ? `. Skipped ${skippedDuplicates} duplicate row(s).` : '.'}`,
           data: {
             importRecord: savedImport,
             savedCount: uniqueToInsert.length,
@@ -580,6 +620,294 @@ export async function POST(request: Request) {
         },
         { status: 201 }
       );
+    }
+
+    // -------------------------------------------------------------------------
+    // ACTION 1B: CORRECT & RECONCILE AN EXISTING IMPORT BATCH FROM AUTHORITATIVE STATEMENT
+    // Preserves batch ID, existing deposit reconciliation links, and logs complete audit trail.
+    // -------------------------------------------------------------------------
+    if (action === 'correct_import_batch') {
+      const {
+        importId,
+        fileName,
+        fileUrl,
+        bankAccount,
+        statementPeriod,
+        openingBalance,
+        closingBalance,
+        notes,
+        transactions,
+      } = body;
+
+      if (!importId || !Array.isArray(transactions) || transactions.length === 0) {
+        return NextResponse.json(
+          { success: false, error: 'importId and a non-empty verified transactions array are required.' },
+          { status: 400 }
+        );
+      }
+
+      const existingImport = await prisma.bankStatementImport.findUnique({
+        where: { id: String(importId) },
+        include: { transactions: true },
+      });
+
+      if (!existingImport) {
+        return NextResponse.json(
+          { success: false, error: `Bank statement import batch '${importId}' not found.` },
+          { status: 404 }
+        );
+      }
+
+      // Preserve any existing reconciled deposit links by (date + type + amount + ref)
+      const preservedMatches = new Map<
+        string,
+        {
+          matchedDepositId: number;
+          matchedDepositRef: string | null;
+          reconciledAt: Date | null;
+          reconciledBy: string | null;
+          reconciliationNotes: string | null;
+        }
+      >();
+      for (const oldTx of existingImport.transactions) {
+        if (oldTx.reconciliationStatus === 'Reconciled' && oldTx.matchedDepositId) {
+          const matchKey = `${oldTx.transactionDateStr}|${oldTx.transactionType}|${Number(oldTx.creditAmount || oldTx.debitAmount).toFixed(2)}|${normalizeRef(oldTx.reference)}`;
+          preservedMatches.set(matchKey, {
+            matchedDepositId: oldTx.matchedDepositId,
+            matchedDepositRef: oldTx.matchedDepositRef,
+            reconciledAt: oldTx.reconciledAt,
+            reconciledBy: oldTx.reconciledBy,
+            reconciliationNotes: oldTx.reconciliationNotes,
+          });
+        }
+      }
+
+      const batchNumSuffix = String(importId).replace(/[^0-9]/g, '').slice(-6) || Date.now().toString().slice(-6);
+
+      const prepared: Array<{
+        id: string;
+        statementOrder: number;
+        transactionDate: Date;
+        transactionDateStr: string;
+        description: string;
+        reference: string | null;
+        transactionType: 'DEBIT' | 'CREDIT';
+        debitAmount: number;
+        creditAmount: number;
+        balanceAfter: number | null;
+        bankAccount: string | null;
+        statementPeriod: string | null;
+        dedupFingerprint: string;
+        reconciliationStatus: string;
+        matchedDepositId: number | null;
+        matchedDepositRef: string | null;
+        reconciledAt: Date | null;
+        reconciledBy: string | null;
+        reconciliationNotes: string | null;
+      }> = [];
+
+      const seenFps = new Set<string>();
+      for (let idx = 0; idx < transactions.length; idx++) {
+        const row = transactions[idx];
+        const txType: 'DEBIT' | 'CREDIT' = String(row.transactionType || 'DEBIT').toUpperCase() === 'CREDIT' ? 'CREDIT' : 'DEBIT';
+        const debitAmt = txType === 'DEBIT' ? Math.round((Number(row.debitAmount) || 0) * 100) / 100 : 0;
+        const creditAmt = txType === 'CREDIT' ? Math.round((Number(row.creditAmount) || 0) * 100) / 100 : 0;
+        const primaryAmt = txType === 'DEBIT' ? debitAmt : creditAmt;
+        if (primaryAmt <= 0) continue;
+
+        const dateStr = String(row.transactionDateStr || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+          return NextResponse.json(
+            { success: false, error: `Invalid transaction date '${dateStr}' at row ${idx + 1}.` },
+            { status: 400 }
+          );
+        }
+
+        const desc = String(row.description || '').trim() || 'Bank Statement Transaction';
+        const ref = row.reference ? String(row.reference).trim() : null;
+        const bal =
+          row.balanceAfter !== null && row.balanceAfter !== undefined && row.balanceAfter !== ''
+            ? Math.round(Number(row.balanceAfter) * 100) / 100
+            : null;
+        const origOrder = Number(row.statementOrder) > 0 ? Number(row.statementOrder) : idx + 1;
+
+        const fp = computeTransactionFingerprint({
+          transactionDateStr: dateStr,
+          transactionType: txType,
+          amount: primaryAmt,
+          reference: ref,
+          description: desc,
+          bankAccount: row.bankAccount || bankAccount || existingImport.bankAccount || null,
+          balanceAfter: bal,
+        });
+
+        if (seenFps.has(fp)) continue;
+        seenFps.add(fp);
+
+        const matchKey = `${dateStr}|${txType}|${primaryAmt.toFixed(2)}|${normalizeRef(ref)}`;
+        const preserved = preservedMatches.get(matchKey);
+
+        prepared.push({
+          id: '',
+          statementOrder: origOrder,
+          transactionDate: toUTCDate(dateStr),
+          transactionDateStr: dateStr,
+          description: desc,
+          reference: ref,
+          transactionType: txType,
+          debitAmount: debitAmt,
+          creditAmount: creditAmt,
+          balanceAfter: bal,
+          bankAccount: row.bankAccount || bankAccount || existingImport.bankAccount || null,
+          statementPeriod: row.statementPeriod || statementPeriod || existingImport.statementPeriod || null,
+          dedupFingerprint: fp,
+          reconciliationStatus: preserved ? 'Reconciled' : 'Unreconciled',
+          matchedDepositId: preserved ? preserved.matchedDepositId : null,
+          matchedDepositRef: preserved ? preserved.matchedDepositRef : null,
+          reconciledAt: preserved ? preserved.reconciledAt : null,
+          reconciledBy: preserved ? preserved.reconciledBy : null,
+          reconciliationNotes: preserved ? preserved.reconciliationNotes : null,
+        });
+      }
+
+      // Enforce chronological Oldest-to-Newest ordering with original same-day statementOrder tie-breaker
+      prepared.sort((a, b) => {
+        const diff = a.transactionDate.getTime() - b.transactionDate.getTime();
+        if (diff !== 0) return diff;
+        return a.statementOrder - b.statementOrder;
+      });
+      prepared.forEach((item, i) => {
+        item.statementOrder = i + 1;
+        item.id = `BST-${batchNumSuffix}-${String(i + 1).padStart(3, '0')}`;
+      });
+
+      let debitCount = 0;
+      let creditCount = 0;
+      let totalDebitAmount = 0;
+      let totalCreditAmount = 0;
+      for (const item of prepared) {
+        if (item.transactionType === 'DEBIT') {
+          debitCount++;
+          totalDebitAmount += item.debitAmount;
+        } else {
+          creditCount++;
+          totalCreditAmount += item.creditAmount;
+        }
+      }
+      totalDebitAmount = Math.round(totalDebitAmount * 100) / 100;
+      totalCreditAmount = Math.round(totalCreditAmount * 100) / 100;
+
+      const parsedOpeningBal =
+        openingBalance !== null && openingBalance !== undefined && openingBalance !== '' && !isNaN(Number(openingBalance))
+          ? Math.round(Number(openingBalance) * 100) / 100
+          : existingImport.openingBalance;
+      const parsedClosingBal =
+        closingBalance !== null && closingBalance !== undefined && closingBalance !== '' && !isNaN(Number(closingBalance))
+          ? Math.round(Number(closingBalance) * 100) / 100
+          : prepared[prepared.length - 1]?.balanceAfter ?? existingImport.closingBalance;
+
+      const updatedImport = await prisma.$transaction(async (tx) => {
+        await tx.bankStatementTransaction.deleteMany({
+          where: { importId: existingImport.id },
+        });
+
+        await tx.bankStatementTransaction.createMany({
+          data: prepared.map(item => ({
+            id: item.id,
+            importId: existingImport.id,
+            statementOrder: item.statementOrder,
+            transactionDate: item.transactionDate,
+            transactionDateStr: item.transactionDateStr,
+            description: item.description,
+            reference: item.reference,
+            transactionType: item.transactionType,
+            debitAmount: item.debitAmount,
+            creditAmount: item.creditAmount,
+            balanceAfter: item.balanceAfter,
+            bankAccount: item.bankAccount,
+            statementPeriod: item.statementPeriod,
+            dedupFingerprint: item.dedupFingerprint,
+            status: 'Approved',
+            reconciliationStatus: item.reconciliationStatus,
+            matchedDepositId: item.matchedDepositId,
+            matchedDepositRef: item.matchedDepositRef,
+            reconciledAt: item.reconciledAt,
+            reconciledBy: item.reconciledBy,
+            reconciliationNotes: item.reconciliationNotes,
+            createdBy: author,
+          })),
+        });
+
+        return tx.bankStatementImport.update({
+          where: { id: existingImport.id },
+          data: {
+            fileName: fileName ? String(fileName) : existingImport.fileName,
+            fileUrl: fileUrl !== undefined ? (fileUrl || null) : existingImport.fileUrl,
+            bankAccount: bankAccount !== undefined ? (bankAccount || null) : existingImport.bankAccount,
+            statementPeriod: statementPeriod !== undefined ? (statementPeriod || null) : existingImport.statementPeriod,
+            openingBalance: parsedOpeningBal,
+            closingBalance: parsedClosingBal,
+            totalRowsExtracted: prepared.length,
+            approvedCount: prepared.length,
+            excludedCount: 0,
+            debitCount,
+            creditCount,
+            totalDebitAmount,
+            totalCreditAmount,
+            status: 'Corrected & Reconciled',
+            notes:
+              notes ||
+              `Line-by-line audited and reconciled against original bank statement by ${author} on ${getEATISODate()}.`,
+          },
+        });
+      });
+
+      await createAuditLog({
+        model: 'BankStatementImport',
+        action: 'Updated',
+        recordRef: existingImport.id,
+        userEmail: effectiveEmail,
+        userName: author,
+        member: 'Company Bank Account',
+        oldValues: {
+          approvedCount: existingImport.approvedCount,
+          debitCount: existingImport.debitCount,
+          creditCount: existingImport.creditCount,
+          totalDebitAmount: existingImport.totalDebitAmount,
+          totalCreditAmount: existingImport.totalCreditAmount,
+          statementPeriod: existingImport.statementPeriod,
+          fileUrl: existingImport.fileUrl,
+        },
+        newValues: {
+          approvedCount: updatedImport.approvedCount,
+          debitCount: updatedImport.debitCount,
+          creditCount: updatedImport.creditCount,
+          totalDebitAmount: updatedImport.totalDebitAmount,
+          totalCreditAmount: updatedImport.totalCreditAmount,
+          openingBalance: updatedImport.openingBalance,
+          closingBalance: updatedImport.closingBalance,
+          statementPeriod: updatedImport.statementPeriod,
+          fileUrl: updatedImport.fileUrl,
+          status: updatedImport.status,
+        },
+        remarks: `Reconciled & corrected Bank Statement batch ${existingImport.id} against original statement: ${existingImport.approvedCount} -> ${updatedImport.approvedCount} txns, Debits KES ${existingImport.totalDebitAmount.toLocaleString()} -> KES ${updatedImport.totalDebitAmount.toLocaleString()}, Credits KES ${updatedImport.totalCreditAmount.toLocaleString()}, Closing Balance KES ${(updatedImport.closingBalance ?? 0).toLocaleString()}.`,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: `Batch ${existingImport.id} reconciled and corrected with ${prepared.length} verified transactions (${debitCount} debits = KES ${totalDebitAmount.toLocaleString()}, ${creditCount} credits = KES ${totalCreditAmount.toLocaleString()}).`,
+        data: {
+          importRecord: updatedImport,
+          previousCount: existingImport.approvedCount,
+          correctedCount: prepared.length,
+          debitCount,
+          creditCount,
+          totalDebitAmount,
+          totalCreditAmount,
+          openingBalance: parsedOpeningBal,
+          closingBalance: parsedClosingBal,
+        },
+      });
     }
 
     // -------------------------------------------------------------------------
@@ -848,6 +1176,7 @@ export async function PUT(request: Request) {
       reference: nextRef,
       description: nextDesc,
       bankAccount: bankAccount !== undefined ? bankAccount : existing.bankAccount,
+      balanceAfter: nextBal,
     });
 
     // Ensure edited row doesn't collide with another existing transaction
