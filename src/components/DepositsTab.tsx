@@ -1,14 +1,23 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Wallet, Plus, Search, Filter, Download, FileText, CheckCircle2,
   AlertTriangle, Clock, ArrowDownCircle, RotateCcw, RotateCw, Eye,
   Edit3, Check, X, ShieldAlert, FileSpreadsheet, ExternalLink, Paperclip,
-  Landmark, CreditCard, Building2, User, Calendar, Coins, ArrowUpRight, Palette
+  Landmark, CreditCard, Building2, User, Calendar, Coins, ArrowUpRight, Palette,
+  TrendingDown, Users, Upload, ArrowDownRight, ArrowRightLeft
 } from 'lucide-react';
 import MemberAutocomplete from '@/components/MemberAutocomplete';
 import ActionsDropdown from '@/components/ActionsDropdown';
+import BankStatementDebitsSection, {
+  BankStatementImportRecord,
+  BankStatementTxnRecord,
+  BankStatementMetrics,
+} from '@/components/BankStatementDebitsSection';
+import MembersDepositSummarySection, {
+  ReconciliationSuggestion,
+} from '@/components/MembersDepositSummarySection';
 import {
   ALL_MONTHS,
   AVAILABLE_YEARS,
@@ -136,6 +145,103 @@ export default function DepositsTab({
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
 
   const isAdmin = isUserAdmin(currentUser);
+
+  // Sub-section navigation inside Deposits tab (no separate sidebar modules)
+  const [activeSection, setActiveSection] = useState<'register' | 'bank-statements' | 'member-summary'>('register');
+
+  // Bank Statement & Debit Records state (Admin Only)
+  const [bankImports, setBankImports] = useState<BankStatementImportRecord[]>([]);
+  const [bankTransactions, setBankTransactions] = useState<BankStatementTxnRecord[]>([]);
+  const [reconSuggestions, setReconSuggestions] = useState<ReconciliationSuggestion[]>([]);
+  const [bankMetrics, setBankMetrics] = useState<BankStatementMetrics>({
+    totalBankDebits: 0,
+    totalBankCredits: 0,
+    dailyDebits: 0,
+    monthlyDebits: 0,
+    yearlyDebits: 0,
+    debitCount: 0,
+    creditCount: 0,
+    reconciledCreditsCount: 0,
+    unmatchedCreditsCount: 0,
+    importCount: 0,
+  });
+  const [bankBreakdowns, setBankBreakdowns] = useState<{
+    daily: Array<{ date: string; debitTotal: number; debitCount: number; creditTotal: number }>;
+    monthly: Array<{ monthKey: string; debitTotal: number; debitCount: number; creditTotal: number }>;
+    yearly: Array<{ year: number; debitTotal: number; debitCount: number; creditTotal: number }>;
+  }>({ daily: [], monthly: [], yearly: [] });
+  const [isLoadingBankStatements, setIsLoadingBankStatements] = useState(false);
+
+  const fetchBankStatements = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      setIsLoadingBankStatements(true);
+      const res = await fetch('/api/deposits/bank-statements');
+      const json = await res.json();
+      if (res.ok && json.success && json.data) {
+        setBankImports(json.data.imports || []);
+        setBankTransactions(json.data.transactions || []);
+        setReconSuggestions(json.data.reconciliationSuggestions || []);
+        if (json.data.metrics) setBankMetrics(json.data.metrics);
+        if (json.data.breakdowns) setBankBreakdowns(json.data.breakdowns);
+      }
+    } catch (err) {
+      console.error('Error fetching bank statement records:', err);
+    } finally {
+      setIsLoadingBankStatements(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (isAdmin) {
+      fetchBankStatements();
+    }
+  }, [isAdmin, fetchBankStatements]);
+
+  const refreshAllDepositData = useCallback(async () => {
+    await Promise.all([onRefresh(), fetchBankStatements()]);
+  }, [onRefresh, fetchBankStatements]);
+
+  // Global top summary metrics obeying strict accounting rules:
+  // - Member deposits = money coming in (active Deposit records only, NEVER adding bank debits or double-counting bank credits)
+  // - Bank debits = money leaving company bank account (approved DEBIT statement transactions)
+  // - Bank credits = imported statement credits (reference only, NOT added to deposits)
+  // - Unreconciled = unreconciled active Deposits + unmatched Bank Statement Credits
+  const globalDashboardMetrics = useMemo(() => {
+    const memberNamesSet = new Set(members.map((m) => (m.fullName || '').trim().toLowerCase()));
+    let totalMemberDeposits = 0;
+    let memberDepositCount = 0;
+    let totalAllActiveDeposits = 0;
+    let activeDepositCount = 0;
+    let unreconciledDepositsCount = 0;
+
+    deposits.forEach((d) => {
+      if (d.isReversed) return;
+      const amt = Number(d.amount) || 0;
+      totalAllActiveDeposits += amt;
+      activeDepositCount++;
+
+      const isMemberDeposit =
+        Boolean(d.memberId) || memberNamesSet.has((d.depositorName || '').trim().toLowerCase());
+      if (isMemberDeposit) {
+        totalMemberDeposits += amt;
+        memberDepositCount++;
+      }
+
+      if (d.reconciliationStatus !== 'Reconciled') {
+        unreconciledDepositsCount++;
+      }
+    });
+
+    return {
+      totalMemberDeposits: Math.round(totalMemberDeposits * 100) / 100,
+      memberDepositCount,
+      totalAllActiveDeposits: Math.round(totalAllActiveDeposits * 100) / 100,
+      activeDepositCount,
+      unreconciledDepositsCount,
+      totalUnreconciledTransactions: unreconciledDepositsCount + (bankMetrics.unmatchedCreditsCount || 0),
+    };
+  }, [deposits, members, bankMetrics.unmatchedCreditsCount]);
 
   // Form State
   const initialForm = {
@@ -347,6 +453,19 @@ export default function DepositsTab({
     setIsEntryModalOpen(true);
   };
 
+  // Open Add Modal pre-populated for a specific member (used from Members' Deposit Summary)
+  const handleOpenAddModalForMember = (member?: any) => {
+    setEditingDeposit(null);
+    setFormData({
+      ...initialForm,
+      depositorName: member?.fullName || '',
+      memberId: member?.id ? String(member.id) : '',
+      transactionType: 'Member Deposit',
+    });
+    setDuplicateWarning(null);
+    setIsEntryModalOpen(true);
+  };
+
   // Open Edit Modal
   const handleOpenEditModal = (deposit: DepositRecord) => {
     if (deposit.isReversed) {
@@ -443,7 +562,7 @@ export default function DepositsTab({
       }
 
       setIsEntryModalOpen(false);
-      await onRefresh();
+      await refreshAllDepositData();
     } catch (err: any) {
       alert('Error saving deposit: ' + err.message);
     } finally {
@@ -482,7 +601,7 @@ export default function DepositsTab({
       }
 
       setIsReconcileModalOpen(false);
-      await onRefresh();
+      await refreshAllDepositData();
     } catch (err: any) {
       alert('Error reconciling deposit: ' + err.message);
     } finally {
@@ -523,7 +642,7 @@ export default function DepositsTab({
       }
 
       setIsReverseModalOpen(false);
-      await onRefresh();
+      await refreshAllDepositData();
     } catch (err: any) {
       alert('Error reversing deposit: ' + err.message);
     } finally {
@@ -1027,7 +1146,7 @@ export default function DepositsTab({
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             {onOpenAppearance && (
               <button
                 type="button"
@@ -1039,6 +1158,14 @@ export default function DepositsTab({
                 <span>Appearance</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setActiveSection('bank-statements')}
+              className="bg-white/15 hover:bg-white/25 border border-white/35 text-white font-bold text-xs px-4 py-2.5 rounded-2xl shadow-sm flex items-center gap-2 transition active:scale-95"
+            >
+              <Upload className="w-4 h-4 text-emerald-200" />
+              <span>Import Statement</span>
+            </button>
             {canEdit && (
               <button
                 type="button"
@@ -1054,74 +1181,211 @@ export default function DepositsTab({
       </div>
 
       {/* --------------------------------------------------------------------- */}
-      {/* 1. TOP AUTOMATIC DEPOSIT SUMMARY CARDS */}
+      {/* 1. TOP ACCOUNTING SUMMARY CARDS (STRICT SEPARATION OF INFLOW/OUTFLOW) */}
       {/* --------------------------------------------------------------------- */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* CARD 1: Total Deposits */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex items-center gap-4">
+        {/* CARD 1: Total Member Deposits (Money Coming In) */}
+        <div
+          onClick={() => setActiveSection('member-summary')}
+          className="bg-white border border-emerald-200 hover:border-emerald-400 rounded-2xl p-5 shadow-sm flex items-center gap-4 cursor-pointer transition"
+        >
           <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 text-[#0A5C36]">
             <Wallet className="w-6 h-6 text-[#0A5C36]" />
           </div>
-          <div>
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">Total Deposits Received</span>
-            <span className="text-2xl font-black text-slate-900 block leading-tight font-mono">
-              {selectedCurrency} {metrics.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <div className="min-w-0">
+            <span className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider block">Total Member Deposits</span>
+            <span className="text-xl xl:text-2xl font-black text-slate-900 block leading-tight font-mono truncate">
+              {selectedCurrency}{' '}
+              {globalDashboardMetrics.totalMemberDeposits.toLocaleString('en-US', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
             </span>
             <span className="text-[11px] text-slate-500 font-medium flex items-center gap-1 mt-0.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> {metrics.activeCount} active verified transactions
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />{' '}
+              <span className="truncate">
+                {globalDashboardMetrics.memberDepositCount} member txns • Inflow only
+              </span>
             </span>
           </div>
         </div>
 
-        {/* CARD 2: Deposits This Month */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0 text-blue-600">
-            <Calendar className="w-6 h-6 text-blue-600" />
+        {/* CARD 2: Total Bank Debits (Money Leaving Company Account) */}
+        <div
+          onClick={() => setActiveSection('bank-statements')}
+          className="bg-white border border-rose-200 hover:border-rose-400 rounded-2xl p-5 shadow-sm flex items-center gap-4 cursor-pointer transition"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0 text-rose-600">
+            <TrendingDown className="w-6 h-6 text-rose-600" />
           </div>
-          <div>
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">Deposits This Month</span>
-            <span className="text-2xl font-black text-slate-900 block leading-tight font-mono">
-              {selectedCurrency} {metrics.thisMonthAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <div className="min-w-0">
+            <span className="text-[11px] font-bold text-rose-800 uppercase tracking-wider block">Total Bank Debits</span>
+            <span className="text-xl xl:text-2xl font-black text-rose-700 block leading-tight font-mono truncate">
+              {selectedCurrency}{' '}
+              {bankMetrics.totalBankDebits.toLocaleString('en-US', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
             </span>
             <span className="text-[11px] text-slate-500 font-medium flex items-center gap-1 mt-0.5">
-              <ArrowUpRight className="w-3.5 h-3.5 text-blue-600" /> Inflow for {getEATCurrentMonthName()} {getEATCurrentYear()}
+              <ArrowDownRight className="w-3.5 h-3.5 text-rose-600 shrink-0" />{' '}
+              <span className="truncate">
+                {bankMetrics.debitCount} bank debit(s) • Outflow
+              </span>
             </span>
           </div>
         </div>
 
-        {/* CARD 3: Deposits Today */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0 text-indigo-600">
-            <Coins className="w-6 h-6 text-indigo-600" />
+        {/* CARD 3: Total Bank Credits (Imported Statement Reference — Not Double-Counted) */}
+        <div
+          onClick={() => setActiveSection('bank-statements')}
+          className="bg-white border border-sky-200 hover:border-sky-400 rounded-2xl p-5 shadow-sm flex items-center gap-4 cursor-pointer transition"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-sky-50 border border-sky-100 flex items-center justify-center shrink-0 text-sky-600">
+            <ArrowUpRight className="w-6 h-6 text-sky-600" />
           </div>
-          <div>
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">Deposits Today</span>
-            <span className="text-2xl font-black text-slate-900 block leading-tight font-mono">
-              {selectedCurrency} {metrics.todayAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <div className="min-w-0">
+            <span className="text-[11px] font-bold text-sky-800 uppercase tracking-wider block">Total Bank Credits</span>
+            <span className="text-xl xl:text-2xl font-black text-slate-900 block leading-tight font-mono truncate">
+              {bankMetrics.creditCount > 0
+                ? `${selectedCurrency} ${bankMetrics.totalBankCredits.toLocaleString('en-US', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}`
+                : `${selectedCurrency} 0.00`}
             </span>
             <span className="text-[11px] text-slate-500 font-medium flex items-center gap-1 mt-0.5">
-              <Clock className="w-3.5 h-3.5 text-indigo-600" /> Date: {getEATISODate()} (EAT)
+              <Landmark className="w-3.5 h-3.5 text-sky-600 shrink-0" />{' '}
+              <span className="truncate">
+                {bankMetrics.creditCount > 0
+                  ? `${bankMetrics.reconciledCreditsCount}/${bankMetrics.creditCount} matched (stmt ref)`
+                  : 'From imported statements'}
+              </span>
             </span>
           </div>
         </div>
 
-        {/* CARD 4: Total Number of Transactions */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex items-center gap-4">
+        {/* CARD 4: Unreconciled Transactions */}
+        <div
+          onClick={() => setActiveSection('member-summary')}
+          className="bg-white border border-amber-200 hover:border-amber-400 rounded-2xl p-5 shadow-sm flex items-center gap-4 cursor-pointer transition"
+        >
           <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center shrink-0 text-amber-600">
-            <ArrowDownCircle className="w-6 h-6 text-amber-600" />
+            <ArrowRightLeft className="w-6 h-6 text-amber-600" />
           </div>
-          <div>
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">Total Transactions</span>
-            <span className="text-2xl font-black text-slate-900 block leading-tight font-mono">
-              {metrics.totalCount}
+          <div className="min-w-0">
+            <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider block">Unreconciled Transactions</span>
+            <span className="text-xl xl:text-2xl font-black text-slate-900 block leading-tight font-mono">
+              {globalDashboardMetrics.totalUnreconciledTransactions}
             </span>
             <span className="text-[11px] text-slate-500 font-medium flex items-center gap-1 mt-0.5">
-              Reconciled: {metrics.reconciledCount} | Unreconciled: {metrics.unreconciledCount}
+              <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />{' '}
+              <span className="truncate">
+                {globalDashboardMetrics.unreconciledDepositsCount} deposits • {bankMetrics.unmatchedCreditsCount} stmt credits
+              </span>
             </span>
           </div>
         </div>
       </div>
 
+      {/* --------------------------------------------------------------------- */}
+      {/* 1B. INTERNAL SECTION NAVIGATION (NO SEPARATE SIDEBAR MODULES)         */}
+      {/* --------------------------------------------------------------------- */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-sm flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setActiveSection('register')}
+          className={`flex-1 min-w-[180px] px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition ${
+            activeSection === 'register'
+              ? 'bg-[#0A5C36] text-white shadow-md'
+              : 'text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Landmark className="w-4 h-4" />
+          <span>Deposit Register</span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+              activeSection === 'register' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {globalDashboardMetrics.activeDepositCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSection('bank-statements')}
+          className={`flex-1 min-w-[220px] px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition ${
+            activeSection === 'bank-statements'
+              ? 'bg-[#0A5C36] text-white shadow-md'
+              : 'text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <TrendingDown className="w-4 h-4" />
+          <span>Bank Statement &amp; Debit Records</span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+              activeSection === 'bank-statements' ? 'bg-white/20 text-white' : 'bg-rose-50 text-rose-700'
+            }`}
+          >
+            {bankMetrics.debitCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSection('member-summary')}
+          className={`flex-1 min-w-[220px] px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition ${
+            activeSection === 'member-summary'
+              ? 'bg-[#0A5C36] text-white shadow-md'
+              : 'text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Members&apos; Deposit Summary</span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+              activeSection === 'member-summary' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            {members.length}
+          </span>
+        </button>
+      </div>
+
+      {/* SECTION 1: BANK STATEMENT & DEBIT RECORDS */}
+      {activeSection === 'bank-statements' && (
+        <BankStatementDebitsSection
+          imports={bankImports}
+          transactions={bankTransactions}
+          metrics={bankMetrics}
+          breakdowns={bankBreakdowns}
+          isLoading={isLoadingBankStatements}
+          selectedCurrency={selectedCurrency}
+          onRefresh={refreshAllDepositData}
+        />
+      )}
+
+      {/* SECTION 2: MEMBERS' DEPOSIT SUMMARY & RECONCILIATION */}
+      {activeSection === 'member-summary' && (
+        <MembersDepositSummarySection
+          members={members}
+          deposits={deposits}
+          bankTransactions={bankTransactions}
+          reconciliationSuggestions={reconSuggestions}
+          canEdit={canEdit}
+          selectedCurrency={selectedCurrency}
+          onAddDepositForMember={handleOpenAddModalForMember}
+          onEditDeposit={handleOpenEditModal}
+          onReverseDeposit={handleOpenReverseModal}
+          onReconcileDeposit={handleOpenReconcileModal}
+          onRefreshAll={refreshAllDepositData}
+        />
+      )}
+
+      {/* EXISTING SECTION: FULL DEPOSIT REGISTER (100% PRESERVED) */}
+      {activeSection === 'register' && (
+      <>
       {/* --------------------------------------------------------------------- */}
       {/* 2. FILTER & CONTROLS TOOLBAR */}
       {/* --------------------------------------------------------------------- */}
@@ -1483,6 +1747,8 @@ export default function DepositsTab({
           </table>
         </div>
       </div>
+      </>
+      )}
 
       {/* --------------------------------------------------------------------- */}
       {/* 4. MODAL: RECORD / EDIT DEPOSIT ENTRY */}

@@ -476,3 +476,64 @@ model EmergencyFundTransaction {
   @@index([transactionDate])
 }
 
+model BankStatementImport {
+  id                 String                     @id
+  fileName           String
+  fileType           String
+  fileHash           String                     @unique
+  fileSize           Int                        @default(0)
+  fileUrl            String?
+  bankAccount        String?
+  statementPeriod    String?
+  totalRowsExtracted Int                        @default(0)
+  approvedCount      Int                        @default(0)
+  excludedCount      Int                        @default(0)
+  debitCount         Int                        @default(0)
+  creditCount        Int                        @default(0)
+  totalDebitAmount   Float                      @default(0.0)
+  totalCreditAmount  Float                      @default(0.0)
+  status             String                     @default("Completed")
+  importedBy         String
+  importedByEmail    String?
+  notes              String?
+  createdAt          DateTime                   @default(now())
+  transactions       BankStatementTransaction[]
+
+  @@index([createdAt])
+}
+
+model BankStatementTransaction {
+  id                   String              @id
+  importId             String
+  statementImport      BankStatementImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  transactionDate      DateTime
+  transactionDateStr   String
+  description          String
+  reference            String?
+  transactionType      String
+  debitAmount          Float               @default(0.0)
+  creditAmount         Float               @default(0.0)
+  balanceAfter         Float?
+  bankAccount          String?
+  statementPeriod      String?
+  dedupFingerprint     String              @unique
+  status               String              @default("Approved")
+  reconciliationStatus String              @default("Unreconciled")
+  matchedDepositId     Int?
+  matchedDepositRef    String?
+  reconciledAt         DateTime?
+  reconciledBy         String?
+  reconciliationNotes  String?
+  notes                String?
+  createdBy            String
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@index([transactionDate])
+  @@index([transactionType])
+  @@index([importId])
+  @@index([reference])
+  @@index([reconciliationStatus])
+}
+
+

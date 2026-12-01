@@ -531,6 +531,76 @@ export async function ensureDatabaseSchema(): Promise<void> {
       console.warn('Notice ensuring Emergency Fund schema and seeds:', e);
     }
 
+    // 4f. Idempotent Bank Statement Import & Debit/Credit Transactions Schema Setup
+    try {
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "BankStatementImport" (
+          "id" TEXT NOT NULL,
+          "fileName" TEXT NOT NULL,
+          "fileType" TEXT NOT NULL,
+          "fileHash" TEXT NOT NULL,
+          "fileSize" INTEGER NOT NULL DEFAULT 0,
+          "fileUrl" TEXT,
+          "bankAccount" TEXT,
+          "statementPeriod" TEXT,
+          "totalRowsExtracted" INTEGER NOT NULL DEFAULT 0,
+          "approvedCount" INTEGER NOT NULL DEFAULT 0,
+          "excludedCount" INTEGER NOT NULL DEFAULT 0,
+          "debitCount" INTEGER NOT NULL DEFAULT 0,
+          "creditCount" INTEGER NOT NULL DEFAULT 0,
+          "totalDebitAmount" DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+          "totalCreditAmount" DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+          "status" TEXT NOT NULL DEFAULT 'Completed',
+          "importedBy" TEXT NOT NULL,
+          "importedByEmail" TEXT,
+          "notes" TEXT,
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "BankStatementImport_pkey" PRIMARY KEY ("id")
+        );
+      `);
+      await prisma.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "BankStatementImport_fileHash_key" ON "BankStatementImport"("fileHash");`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BankStatementImport_createdAt_idx" ON "BankStatementImport"("createdAt");`);
+
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "BankStatementTransaction" (
+          "id" TEXT NOT NULL,
+          "importId" TEXT NOT NULL,
+          "transactionDate" TIMESTAMP(3) NOT NULL,
+          "transactionDateStr" TEXT NOT NULL,
+          "description" TEXT NOT NULL,
+          "reference" TEXT,
+          "transactionType" TEXT NOT NULL,
+          "debitAmount" DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+          "creditAmount" DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+          "balanceAfter" DOUBLE PRECISION,
+          "bankAccount" TEXT,
+          "statementPeriod" TEXT,
+          "dedupFingerprint" TEXT NOT NULL,
+          "status" TEXT NOT NULL DEFAULT 'Approved',
+          "reconciliationStatus" TEXT NOT NULL DEFAULT 'Unreconciled',
+          "matchedDepositId" INTEGER,
+          "matchedDepositRef" TEXT,
+          "reconciledAt" TIMESTAMP(3),
+          "reconciledBy" TEXT,
+          "reconciliationNotes" TEXT,
+          "notes" TEXT,
+          "createdBy" TEXT NOT NULL,
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "BankStatementTransaction_pkey" PRIMARY KEY ("id"),
+          CONSTRAINT "BankStatementTransaction_importId_fkey" FOREIGN KEY ("importId") REFERENCES "BankStatementImport"("id") ON DELETE CASCADE ON UPDATE CASCADE
+        );
+      `);
+      await prisma.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "BankStatementTransaction_dedupFingerprint_key" ON "BankStatementTransaction"("dedupFingerprint");`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BankStatementTransaction_transactionDate_idx" ON "BankStatementTransaction"("transactionDate");`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BankStatementTransaction_transactionType_idx" ON "BankStatementTransaction"("transactionType");`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BankStatementTransaction_importId_idx" ON "BankStatementTransaction"("importId");`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BankStatementTransaction_reference_idx" ON "BankStatementTransaction"("reference");`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BankStatementTransaction_reconciliationStatus_idx" ON "BankStatementTransaction"("reconciliationStatus");`);
+    } catch (e) {
+      console.warn('Notice ensuring Bank Statement schema:', e);
+    }
+
 
 
     // 5. Backfill any legacy Contribution rows missing memberId, month, or year
