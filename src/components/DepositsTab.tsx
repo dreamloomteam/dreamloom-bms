@@ -456,10 +456,16 @@ export default function DepositsTab({
   // Open Add Modal pre-populated for a specific member (used from Members' Deposit Summary)
   const handleOpenAddModalForMember = (member?: any) => {
     setEditingDeposit(null);
+    const resolvedMemberId =
+      member?.dbId !== undefined && member?.dbId !== null
+        ? String(member.dbId)
+        : typeof member?.id === 'number'
+        ? String(member.id)
+        : String(member?.id || '').replace(/\D/g, '');
     setFormData({
       ...initialForm,
       depositorName: member?.fullName || '',
-      memberId: member?.id ? String(member.id) : '',
+      memberId: resolvedMemberId || '',
       transactionType: 'Member Deposit',
     });
     setDuplicateWarning(null);
@@ -1183,18 +1189,18 @@ export default function DepositsTab({
       {/* --------------------------------------------------------------------- */}
       {/* 1. TOP ACCOUNTING SUMMARY CARDS (STRICT SEPARATION OF INFLOW/OUTFLOW) */}
       {/* --------------------------------------------------------------------- */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {/* CARD 1: Total Member Deposits (Money Coming In) */}
         <div
           onClick={() => setActiveSection('member-summary')}
-          className="bg-white border border-emerald-200 hover:border-emerald-400 rounded-2xl p-5 shadow-sm flex items-center gap-4 cursor-pointer transition"
+          className="bg-white border border-emerald-200 hover:border-emerald-400 rounded-2xl p-4 shadow-sm flex items-center gap-3 cursor-pointer transition"
         >
-          <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 text-[#0A5C36]">
-            <Wallet className="w-6 h-6 text-[#0A5C36]" />
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0 text-[#0A5C36]">
+            <Wallet className="w-5 h-5 text-[#0A5C36]" />
           </div>
-          <div className="min-w-0">
-            <span className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider block">Total Member Deposits</span>
-            <span className="text-xl xl:text-2xl font-black text-slate-900 block leading-tight font-mono truncate">
+          <div className="min-w-0 flex-1">
+            <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">Total Member Deposits</span>
+            <span className="text-base sm:text-lg font-black text-slate-900 block leading-tight font-mono whitespace-nowrap mt-0.5">
               {selectedCurrency}{' '}
               {globalDashboardMetrics.totalMemberDeposits.toLocaleString('en-US', {
                 minimumFractionDigits: 2,
@@ -1213,14 +1219,14 @@ export default function DepositsTab({
         {/* CARD 2: Total Bank Debits (Money Leaving Company Account) */}
         <div
           onClick={() => setActiveSection('bank-statements')}
-          className="bg-white border border-rose-200 hover:border-rose-400 rounded-2xl p-5 shadow-sm flex items-center gap-4 cursor-pointer transition"
+          className="bg-white border border-rose-200 hover:border-rose-400 rounded-2xl p-4 shadow-sm flex items-center gap-3 cursor-pointer transition"
         >
-          <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0 text-rose-600">
-            <TrendingDown className="w-6 h-6 text-rose-600" />
+          <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0 text-rose-600">
+            <TrendingDown className="w-5 h-5 text-rose-600" />
           </div>
-          <div className="min-w-0">
-            <span className="text-[11px] font-bold text-rose-800 uppercase tracking-wider block">Total Bank Debits</span>
-            <span className="text-xl xl:text-2xl font-black text-rose-700 block leading-tight font-mono truncate">
+          <div className="min-w-0 flex-1">
+            <span className="text-[10px] font-bold text-rose-800 uppercase tracking-wider block">Total Bank Debits</span>
+            <span className="text-base sm:text-lg font-black text-rose-700 block leading-tight font-mono whitespace-nowrap mt-0.5">
               {selectedCurrency}{' '}
               {bankMetrics.totalBankDebits.toLocaleString('en-US', {
                 minimumFractionDigits: 2,
@@ -1239,14 +1245,14 @@ export default function DepositsTab({
         {/* CARD 3: Total Bank Credits (Imported Statement Reference — Not Double-Counted) */}
         <div
           onClick={() => setActiveSection('bank-statements')}
-          className="bg-white border border-sky-200 hover:border-sky-400 rounded-2xl p-5 shadow-sm flex items-center gap-4 cursor-pointer transition"
+          className="bg-white border border-sky-200 hover:border-sky-400 rounded-2xl p-4 shadow-sm flex items-center gap-3 cursor-pointer transition"
         >
-          <div className="w-12 h-12 rounded-2xl bg-sky-50 border border-sky-100 flex items-center justify-center shrink-0 text-sky-600">
-            <ArrowUpRight className="w-6 h-6 text-sky-600" />
+          <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center shrink-0 text-sky-600">
+            <ArrowUpRight className="w-5 h-5 text-sky-600" />
           </div>
-          <div className="min-w-0">
-            <span className="text-[11px] font-bold text-sky-800 uppercase tracking-wider block">Total Bank Credits</span>
-            <span className="text-xl xl:text-2xl font-black text-slate-900 block leading-tight font-mono truncate">
+          <div className="min-w-0 flex-1">
+            <span className="text-[10px] font-bold text-sky-800 uppercase tracking-wider block">Total Bank Credits</span>
+            <span className="text-base sm:text-lg font-black text-slate-900 block leading-tight font-mono whitespace-nowrap mt-0.5">
               {bankMetrics.creditCount > 0
                 ? `${selectedCurrency} ${bankMetrics.totalBankCredits.toLocaleString('en-US', {
                     minimumFractionDigits: 2,
@@ -1268,14 +1274,14 @@ export default function DepositsTab({
         {/* CARD 4: Unreconciled Transactions */}
         <div
           onClick={() => setActiveSection('member-summary')}
-          className="bg-white border border-amber-200 hover:border-amber-400 rounded-2xl p-5 shadow-sm flex items-center gap-4 cursor-pointer transition"
+          className="bg-white border border-amber-200 hover:border-amber-400 rounded-2xl p-4 shadow-sm flex items-center gap-3 cursor-pointer transition"
         >
-          <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center shrink-0 text-amber-600">
-            <ArrowRightLeft className="w-6 h-6 text-amber-600" />
+          <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-100 flex items-center justify-center shrink-0 text-amber-600">
+            <ArrowRightLeft className="w-5 h-5 text-amber-600" />
           </div>
-          <div className="min-w-0">
-            <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider block">Unreconciled Transactions</span>
-            <span className="text-xl xl:text-2xl font-black text-slate-900 block leading-tight font-mono">
+          <div className="min-w-0 flex-1">
+            <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider block">Unreconciled Transactions</span>
+            <span className="text-base sm:text-lg font-black text-slate-900 block leading-tight font-mono mt-0.5">
               {globalDashboardMetrics.totalUnreconciledTransactions}
             </span>
             <span className="text-[11px] text-slate-500 font-medium flex items-center gap-1 mt-0.5">

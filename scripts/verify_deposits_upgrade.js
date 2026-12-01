@@ -95,6 +95,10 @@ async function clickButtonByText(page, textSubstring) {
     }
     if (!apiReady) throw new Error('Timed out waiting for /api/deposits/bank-statements on Vercel.');
 
+    // Reload browser so the newly deployed frontend JS bundle is loaded
+    await page.reload({ waitUntil: 'networkidle2', timeout: 30000 });
+    await sleep(2500);
+
     // Capture baseline production counts (must NOT change!)
     const baseline = await page.evaluate(async () => {
       const [depRes, expRes] = await Promise.all([
@@ -157,7 +161,10 @@ async function clickButtonByText(page, textSubstring) {
       };
     });
     console.log('CSV Pre-Save Review Verification:', csvReviewState);
+    await page.evaluate(() => window.scrollTo(0, 560));
+    await sleep(500);
     await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'evidence_bank_statement_review_table.png') });
+    await page.evaluate(() => window.scrollTo(0, 0));
 
     // Approve & Save CSV transactions
     console.log('Clicking Approve & Save for CSV...');
@@ -210,8 +217,8 @@ async function clickButtonByText(page, textSubstring) {
     await clickButtonByText(page, 'Approve & Save');
     await sleep(3500);
 
-    // Capture saved Bank Debits view
-    await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'evidence_bank_statement_debits_saved.png') });
+    // Capture saved Bank Debits view (top summary + saved table)
+    await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'evidence_bank_statement_debits_saved.png'), fullPage: true });
 
     // Verify API totals, accounting separation, and zero side-effects on Expenses & Deposits!
     const postImportCheck = await page.evaluate(async () => {
@@ -275,11 +282,17 @@ async function clickButtonByText(page, textSubstring) {
           text.includes('David Wainaina Kinyua') &&
           text.includes('Elijah Waitara Gichari') &&
           text.includes('Beatrice Njoki Muthoni'),
-        hasGrandTotal: text.includes('Grand Total Deposited'),
+        hasGrandTotal: text.includes('Grand Total Deposited') && text.includes('312,962.00'),
+        hasActiveMembersCount: text.includes('7 / 7 Members Active'),
         hasSuggestedMatch: text.includes('Confirm Match (No Double-Count)') && text.includes('A2C536D677426'),
       };
     });
     console.log("Members' Deposit Summary Check:", memberSummaryCheck);
+    if (!memberSummaryCheck.hasGrandTotal || !memberSummaryCheck.hasActiveMembersCount) {
+      throw new Error(`Members Deposit Summary did not aggregate member deposits properly: ${JSON.stringify(memberSummaryCheck)}`);
+    }
+    await page.evaluate(() => window.scrollTo(0, 320));
+    await sleep(600);
     await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'evidence_members_deposit_summary.png') });
 
     // Open individual member history modal
@@ -364,7 +377,7 @@ async function clickButtonByText(page, textSubstring) {
       await fetch('/api/auth/logout', { method: 'POST' });
     });
     await sleep(1000);
-    await login(page, 'michael@dreamloom.co.ke', 'Michael@480');
+    await login(page, 'michael@dreamloom.co.ke', 'Michael@389');
     await clickButtonByText(page, 'Deposits');
     await sleep(2000);
 
@@ -381,8 +394,8 @@ async function clickButtonByText(page, textSubstring) {
     console.log('Non-Admin Security & RBAC Verification:', nonAdminCheck);
     await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'evidence_deposits_non_admin_restricted.png') });
 
-    if (nonAdminCheck.bankStatementsApiStatus !== 403 || nonAdminCheck.reportsApiStatus !== 403) {
-      throw new Error('SECURITY FAILURE: Non-admin was not blocked with 403 on admin deposit APIs!');
+    if (!nonAdminCheck.seesDepositEntryOnly || nonAdminCheck.bankStatementsApiStatus !== 403 || nonAdminCheck.reportsApiStatus !== 403) {
+      throw new Error(`SECURITY FAILURE: Non-admin restriction failed: ${JSON.stringify(nonAdminCheck)}`);
     }
 
     console.log('\n======================================================');

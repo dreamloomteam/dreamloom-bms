@@ -104,11 +104,27 @@ export default function MembersDepositSummarySection({
     });
   }, [deposits, customStartDate, customEndDate, filterMonth, filterYear]);
 
+  // Helper: resolve numeric database ID from either { dbId: 1, id: 'MEM-001' } or { id: 1 }
+  const resolveMemberDbId = (m: any): number => {
+    if (m?.dbId !== undefined && m?.dbId !== null && !isNaN(Number(m.dbId))) {
+      return Number(m.dbId);
+    }
+    if (typeof m?.id === 'number') return m.id;
+    const digits = String(m?.id || '').replace(/\D/g, '');
+    return digits ? Number(digits) : 0;
+  };
+
+  const resolveMemberCode = (m: any, dbId: number): string => {
+    if (typeof m?.id === 'string' && m.id.toUpperCase().startsWith('MEM-')) return m.id;
+    return `MEM-${String(dbId).padStart(3, '0')}`;
+  };
+
   // Helper: map a deposit to a registered member (strictly by memberId or exact case-insensitive fullName)
   const memberLookupByName = useMemo(() => {
     const map = new Map<string, number>();
     members.forEach(m => {
-      if (m.fullName) map.set(m.fullName.trim().toLowerCase(), m.id);
+      const dbId = resolveMemberDbId(m);
+      if (m.fullName && dbId > 0) map.set(m.fullName.trim().toLowerCase(), dbId);
     });
     return map;
   }, [members]);
@@ -134,23 +150,27 @@ export default function MembersDepositSummarySection({
     }
 
     const rows = members
-      .filter(m => {
-        if (selectedMemberId !== 'All' && String(m.id) !== String(selectedMemberId)) return false;
+      .map(m => {
+        const dbId = resolveMemberDbId(m);
+        const code = resolveMemberCode(m, dbId);
+        return { m, dbId, code };
+      })
+      .filter(({ m, dbId, code }) => {
+        if (selectedMemberId !== 'All' && String(dbId) !== String(selectedMemberId)) return false;
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase().trim();
-          const code = `MEM-${String(m.id).padStart(3, '0')}`.toLowerCase();
           if (
             !(m.fullName || '').toLowerCase().includes(q) &&
             !(m.nationalId || '').toLowerCase().includes(q) &&
-            !code.includes(q)
+            !code.toLowerCase().includes(q)
           ) {
             return false;
           }
         }
         return true;
       })
-      .map(m => {
-        const mDeps = (byMemberId.get(m.id) || []).sort(
+      .map(({ m, dbId, code }) => {
+        const mDeps = (byMemberId.get(dbId) || []).sort(
           (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
         );
         const totalDeposited = mDeps.reduce((acc, d) => acc + (Number(d.amount) || 0), 0);
@@ -162,8 +182,8 @@ export default function MembersDepositSummarySection({
 
         return {
           member: m,
-          memberId: m.id,
-          memberCode: `MEM-${String(m.id).padStart(3, '0')}`,
+          memberId: dbId,
+          memberCode: code,
           fullName: m.fullName,
           nationalId: m.nationalId || '-',
           email: m.email || '',
@@ -468,11 +488,15 @@ export default function MembersDepositSummarySection({
               className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:border-emerald-500"
             >
               <option value="All">All Registered Members ({members.length})</option>
-              {members.map(m => (
-                <option key={m.id} value={String(m.id)}>
-                  MEM-{String(m.id).padStart(3, '0')} • {m.fullName}
-                </option>
-              ))}
+              {members.map(m => {
+                const dbId = resolveMemberDbId(m);
+                const code = resolveMemberCode(m, dbId);
+                return (
+                  <option key={code} value={String(dbId)}>
+                    {code} • {m.fullName}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
