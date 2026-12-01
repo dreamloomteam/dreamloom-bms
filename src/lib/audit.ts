@@ -2,7 +2,7 @@ import { prisma } from '@/lib/prisma';
 
 export interface AuditRecordParams {
   model: string;
-  action: 'Added' | 'Updated' | 'Deleted' | 'Cancelled' | 'Reversed';
+  action: 'Added' | 'Updated' | 'Deleted' | 'Cancelled' | 'Reversed' | 'Exported';
   recordId?: number | null;
   recordRef?: string | null;
   userEmail?: string | null;

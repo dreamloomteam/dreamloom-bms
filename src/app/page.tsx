@@ -1265,38 +1265,101 @@ export default function Home() {
   }, [activeSelectedLog]);
 
   // =========================================================================
-  // COMPLETE PROJECT EXCEL BACKUP HANDLER (SUPER ADMIN ONLY)
+  // COMPLETE PROJECT EXCEL BACKUP HANDLER (SUPER ADMIN ONLY — ALWAYS LIVE)
   // =========================================================================
   const [isExportingExcel, setIsExportingExcel] = useState(false);
   const [excelExportNotification, setExcelExportNotification] = useState<string | null>(null);
+  const [excelExportError, setExcelExportError] = useState<string | null>(null);
+  const [lastExcelExportMeta, setLastExcelExportMeta] = useState<{
+    lastExportedAt: string | null;
+    lastExportedBy: string | null;
+    lastFileName: string | null;
+    lastTotalRecords: number | null;
+    lastWorksheetCount: number;
+  } | null>(null);
+  const [isLoadingExportMeta, setIsLoadingExportMeta] = useState(false);
+
+  const fetchLastExcelExportMeta = React.useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      setIsLoadingExportMeta(true);
+      const res = await fetch('/api/export-excel?meta=1', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.success && json?.data) {
+        setLastExcelExportMeta(json.data);
+      }
+    } catch (err) {
+      console.warn('Could not load last Excel export metadata:', err);
+    } finally {
+      setIsLoadingExportMeta(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (isAdmin && activeTab === 'Administration') {
+      fetchLastExcelExportMeta();
+    }
+  }, [isAdmin, activeTab, fetchLastExcelExportMeta]);
 
   const handleDownloadCompleteProjectExcel = async () => {
     if (!isAdmin) {
-      alert('Access Denied: Only Super Administrator Simon Memia Wanjiru is authorized to download the complete project backup.');
+      setExcelExportError('Access Denied: Only authorised administrators can download the Complete Project Master Excel Backup.');
       return;
     }
     setIsExportingExcel(true);
     setExcelExportNotification(null);
+    setExcelExportError(null);
     try {
-      const res = await fetch('/api/export-excel');
-      if (!res.ok) {
+      const res = await fetch('/api/export-excel', { cache: 'no-store' });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('spreadsheetml')) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to generate Excel export');
+        throw new Error(err.error || `Export failed (HTTP ${res.status}). No incomplete workbook was downloaded.`);
       }
+
+      const disposition = res.headers.get('content-disposition') || '';
+      const fnMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const headerFilename = res.headers.get('x-export-filename');
+      const downloadFileName =
+        headerFilename ||
+        (fnMatch ? fnMatch[1] : null) ||
+        `DREAMLOOM_COMPLETE_BACKUP_${new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-')}.xlsx`;
+
+      const exportedAtHeader = res.headers.get('x-export-timestamp') || new Date().toISOString();
+      const exportedByHeader = res.headers.get('x-export-by') || currentUser?.fullName || 'Simon Memia Wanjiru';
+      const totalRecordsHeader = Number(res.headers.get('x-export-total-records') || 0) || null;
+      const worksheetCountHeader = Number(res.headers.get('x-export-worksheet-count') || 24) || 24;
+
       const blob = await res.blob();
+      if (!blob || blob.size < 1000) {
+        throw new Error('Downloaded workbook appears empty or incomplete. Please retry.');
+      }
+
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'DREAMLOOM_HOLDING_LIMITED_COMPLETE_PROJECT_BACKUP.xlsx';
+      a.download = downloadFileName;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
-      setExcelExportNotification('COMPLETE PROJECT EXCEL BACKUP DOWNLOADED SUCCESSFULLY');
-      setTimeout(() => setExcelExportNotification(null), 8000);
+
+      setLastExcelExportMeta({
+        lastExportedAt: exportedAtHeader,
+        lastExportedBy: exportedByHeader,
+        lastFileName: downloadFileName,
+        lastTotalRecords: totalRecordsHeader,
+        lastWorksheetCount: worksheetCountHeader,
+      });
+
+      setExcelExportNotification(
+        `LIVE MASTER BACKUP DOWNLOADED: ${downloadFileName}${totalRecordsHeader ? ` (${totalRecordsHeader.toLocaleString()} live records across ${worksheetCountHeader} worksheets)` : ''}`
+      );
+      setTimeout(() => setExcelExportNotification(null), 10000);
     } catch (err: any) {
       console.error('Excel download failed:', err);
-      alert('Download error: ' + (err.message || 'Unable to download complete project Excel.'));
+      setExcelExportError(err.message || 'Unable to generate complete project Excel backup from the live database.');
     } finally {
       setIsExportingExcel(false);
     }
@@ -5456,19 +5519,57 @@ export default function Home() {
                     </div>
                     <div>
                       <h3 className="text-sm font-black text-slate-900 uppercase tracking-wide">Complete Project Master Excel Backup</h3>
-                      <p className="text-xs text-slate-600">Full financial backup workbook (.xlsx) containing all 20 modules &amp; historical records</p>
+                      <p className="text-xs text-slate-600">
+                        Always-current live production PostgreSQL snapshot (.xlsx) generated dynamically on every download
+                      </p>
                     </div>
                   </div>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-900 border border-emerald-300 w-fit shrink-0">
                     <CheckCircle2 className="w-3 h-3 text-[#0A5C36]" />
-                    20 Worksheets • Genuine XLSX
+                    24 Live Worksheets • Genuine XLSX
                   </span>
                 </div>
 
+                {/* Visible Last Exported Date & Time Strip */}
+                <div
+                  data-testid="last-excel-export-strip"
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span className="font-bold text-emerald-300 uppercase tracking-wider text-[10px]">Last Exported:</span>
+                    <span className="font-mono font-bold text-white" data-testid="last-excel-export-time">
+                      {isLoadingExportMeta
+                        ? 'Checking backup history...'
+                        : lastExcelExportMeta?.lastExportedAt
+                        ? new Date(lastExcelExportMeta.lastExportedAt).toLocaleString('en-GB', {
+                            timeZone: 'Africa/Nairobi',
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                            hour12: false,
+                          }) + ' EAT'
+                        : 'Not yet exported'}
+                    </span>
+                  </div>
+                  {lastExcelExportMeta?.lastExportedAt && (
+                    <div className="text-[10px] text-slate-300 font-mono flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      {lastExcelExportMeta.lastExportedBy && <span>By: {lastExcelExportMeta.lastExportedBy}</span>}
+                      {lastExcelExportMeta.lastTotalRecords !== null && (
+                        <span>• {Number(lastExcelExportMeta.lastTotalRecords).toLocaleString()} records</span>
+                      )}
+                      {lastExcelExportMeta.lastFileName && <span>• {lastExcelExportMeta.lastFileName}</span>}
+                    </div>
+                  )}
+                </div>
+
                 <div className="text-xs text-slate-600 space-y-1.5 leading-relaxed">
-                  <p className="font-semibold text-slate-800">Included authoritative module worksheets:</p>
+                  <p className="font-semibold text-slate-800">Included live database worksheets (all 24 tabs, zero truncation):</p>
                   <p className="text-[11px] text-slate-500 font-mono">
-                    Dashboard Summary • Member Directory (7 Members) • Contributions (156 Records) • Historical Contributions • Loan Portfolio (14 Loans) • Loan Repayments • Active Loans • Settled Loans • Fines &amp; Penalties • Deposits Register • Expenses • Investments • Projects • Suppliers • Inventory • Assets • Documents Register • Member Balances &amp; Dues • Login Activity • Edit Log Summary
+                    Export Information • Dashboard Summary • Member Directory • Contributions • Historical Contributions • Loan Portfolio • Loan Repayments • Active Loans • Settled Loans • Fines &amp; Penalties • Deposits • Bank Statement &amp; Debit Records • Members&apos; Deposit Summary • Emergency &amp; Welfare Fund • Expenses • Investments • Projects • Suppliers • Inventory • Assets • Documents Register • Member Balances &amp; Dues • Login Activity • Edit Log Summary
                   </p>
                 </div>
 
@@ -5479,17 +5580,25 @@ export default function Home() {
                   </div>
                 )}
 
-                <div className="pt-1">
+                {excelExportError && (
+                  <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs font-bold text-rose-900 flex items-center gap-2.5 shadow-sm">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{excelExportError}</span>
+                  </div>
+                )}
+
+                <div className="pt-1 flex flex-col sm:flex-row sm:items-center gap-3">
                   <button
                     type="button"
+                    data-testid="download-complete-excel-btn"
                     onClick={handleDownloadCompleteProjectExcel}
                     disabled={isExportingExcel}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-6 py-3 bg-[#0A5C36] hover:bg-[#064E3B] text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-md shadow-emerald-950/20 hover:shadow-lg hover:shadow-emerald-950/30 active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-6 py-3 bg-[#0A5C36] hover:bg-[#064E3B] text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-md shadow-emerald-950/20 hover:shadow-lg hover:shadow-emerald-950/30 active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
                     {isExportingExcel ? (
                       <>
                         <RotateCw className="w-4 h-4 animate-spin" />
-                        <span>Generating Complete Excel Workbook...</span>
+                        <span>Generating Live Master Excel Backup...</span>
                       </>
                     ) : (
                       <>
@@ -5498,6 +5607,9 @@ export default function Home() {
                       </>
                     )}
                   </button>
+                  <span className="text-[11px] text-slate-500">
+                    Generates <span className="font-mono text-slate-700">DREAMLOOM_COMPLETE_BACKUP_YYYY-MM-DD_HH-MM.xlsx</span> directly from PostgreSQL.
+                  </span>
                 </div>
               </div>
             </div>
