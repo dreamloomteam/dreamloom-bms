@@ -393,6 +393,7 @@ export async function POST(request: Request) {
         statementOrder: number;
         transactionDate: Date;
         transactionDateStr: string;
+        valueDateStr: string | null;
         description: string;
         reference: string | null;
         transactionType: 'DEBIT' | 'CREDIT';
@@ -401,6 +402,7 @@ export async function POST(request: Request) {
         balanceAfter: number | null;
         bankAccount: string | null;
         statementPeriod: string | null;
+        notes: string | null;
         dedupFingerprint: string;
       }> = [];
 
@@ -427,12 +429,16 @@ export async function POST(request: Request) {
           );
         }
 
+        const valDateRaw = row.valueDateStr ? String(row.valueDateStr).trim() : '';
+        const valueDateStr = /^\d{4}-\d{2}-\d{2}$/.test(valDateRaw) ? valDateRaw : null;
+
         const desc = String(row.description || '').trim() || 'Bank Statement Transaction';
         const ref = row.reference ? String(row.reference).trim() : null;
         const bal = row.balanceAfter !== null && row.balanceAfter !== undefined && row.balanceAfter !== ''
           ? Math.round(Number(row.balanceAfter) * 100) / 100
           : null;
         const origOrder = Number(row.statementOrder) > 0 ? Number(row.statementOrder) : idx + 1;
+        const rowNotes = row.notes ? String(row.notes).trim() : null;
 
         const fp = computeTransactionFingerprint({
           transactionDateStr: dateStr,
@@ -455,6 +461,7 @@ export async function POST(request: Request) {
           statementOrder: origOrder,
           transactionDate: toUTCDate(dateStr),
           transactionDateStr: dateStr,
+          valueDateStr,
           description: desc,
           reference: ref,
           transactionType: txType,
@@ -463,6 +470,7 @@ export async function POST(request: Request) {
           balanceAfter: bal !== null && !isNaN(bal) ? bal : null,
           bankAccount: row.bankAccount || bankAccount || null,
           statementPeriod: row.statementPeriod || statementPeriod || null,
+          notes: rowNotes,
           dedupFingerprint: fp,
         });
       }
@@ -479,15 +487,44 @@ export async function POST(request: Request) {
         item.id = `BST-${idStamp}-${String(i + 1).padStart(3, '0')}`;
       });
 
-      // Filter out any rows already present in DB by dedupFingerprint
+      // Filter out any rows already present in DB by dedupFingerprint OR semantic match (date + direction + amount + ref/balance)
+      const uniqueDates = Array.from(new Set(prepared.map(p => p.transactionDateStr)));
       const existingInDb = await prisma.bankStatementTransaction.findMany({
-        where: { dedupFingerprint: { in: prepared.map(p => p.dedupFingerprint) } },
-        select: { dedupFingerprint: true },
+        where: {
+          OR: [
+            { dedupFingerprint: { in: prepared.map(p => p.dedupFingerprint) } },
+            { transactionDateStr: { in: uniqueDates } },
+          ],
+        },
+        select: {
+          dedupFingerprint: true,
+          transactionDateStr: true,
+          transactionType: true,
+          debitAmount: true,
+          creditAmount: true,
+          reference: true,
+          balanceAfter: true,
+        },
       });
       const existingDbSet = new Set(existingInDb.map(e => e.dedupFingerprint));
 
+      const isSemanticDuplicate = (p: (typeof prepared)[number]) => {
+        const pAmt = p.transactionType === 'DEBIT' ? p.debitAmount : p.creditAmount;
+        const pRef = normalizeRef(p.reference);
+        return existingInDb.some(e => {
+          if (e.transactionDateStr !== p.transactionDateStr) return false;
+          if (e.transactionType !== p.transactionType) return false;
+          const eAmt = e.transactionType === 'DEBIT' ? Number(e.debitAmount) : Number(e.creditAmount);
+          if (Math.abs(eAmt - pAmt) > 0.01) return false;
+          const eRef = normalizeRef(e.reference);
+          if (pRef.length >= 4 && eRef.length >= 4 && pRef === eRef) return true;
+          if (p.balanceAfter !== null && e.balanceAfter !== null && Math.abs(Number(e.balanceAfter) - p.balanceAfter) <= 0.01) return true;
+          return false;
+        });
+      };
+
       const uniqueToInsert = prepared.filter(p => {
-        if (existingDbSet.has(p.dedupFingerprint)) {
+        if (existingDbSet.has(p.dedupFingerprint) || isSemanticDuplicate(p)) {
           skippedDuplicates++;
           return false;
         }
@@ -564,6 +601,7 @@ export async function POST(request: Request) {
             statementOrder: item.statementOrder,
             transactionDate: item.transactionDate,
             transactionDateStr: item.transactionDateStr,
+            valueDateStr: item.valueDateStr,
             description: item.description,
             reference: item.reference,
             transactionType: item.transactionType,
@@ -572,6 +610,7 @@ export async function POST(request: Request) {
             balanceAfter: item.balanceAfter,
             bankAccount: item.bankAccount,
             statementPeriod: item.statementPeriod,
+            notes: item.notes,
             dedupFingerprint: item.dedupFingerprint,
             status: 'Approved',
             reconciliationStatus: 'Unreconciled',
@@ -1129,6 +1168,7 @@ export async function PUT(request: Request) {
     const {
       id,
       transactionDateStr,
+      valueDateStr,
       description,
       reference,
       transactionType,
@@ -1150,6 +1190,10 @@ export async function PUT(request: Request) {
     }
 
     const nextDateStr = (transactionDateStr || existing.transactionDateStr).trim();
+    const nextValueDateStr =
+      valueDateStr !== undefined
+        ? (valueDateStr && /^\d{4}-\d{2}-\d{2}$/.test(String(valueDateStr).trim()) ? String(valueDateStr).trim() : null)
+        : existing.valueDateStr;
     const nextType: 'DEBIT' | 'CREDIT' =
       String(transactionType || existing.transactionType).toUpperCase() === 'CREDIT' ? 'CREDIT' : 'DEBIT';
     const nextDebit = nextType === 'DEBIT' ? Math.round((Number(debitAmount ?? existing.debitAmount) || 0) * 100) / 100 : 0;
@@ -1196,6 +1240,7 @@ export async function PUT(request: Request) {
       data: {
         transactionDate: toUTCDate(nextDateStr),
         transactionDateStr: nextDateStr,
+        valueDateStr: nextValueDateStr,
         description: nextDesc,
         reference: nextRef,
         transactionType: nextType,
@@ -1220,6 +1265,7 @@ export async function PUT(request: Request) {
       member: 'Company Bank Account',
       oldValues: {
         date: existing.transactionDateStr,
+        valueDate: existing.valueDateStr,
         description: existing.description,
         reference: existing.reference,
         type: existing.transactionType,
@@ -1229,6 +1275,7 @@ export async function PUT(request: Request) {
       },
       newValues: {
         date: updated.transactionDateStr,
+        valueDate: updated.valueDateStr,
         description: updated.description,
         reference: updated.reference,
         type: updated.transactionType,

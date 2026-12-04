@@ -49,6 +49,7 @@ export interface BankStatementTxnRecord {
   statementOrder?: number;
   transactionDate: string;
   transactionDateStr: string;
+  valueDateStr?: string | null;
   description: string;
   reference?: string | null;
   transactionType: 'DEBIT' | 'CREDIT';
@@ -95,6 +96,7 @@ interface ParsedPreviewRow {
   tempId: string;
   statementOrder?: number;
   transactionDateStr: string;
+  valueDateStr?: string | null;
   description: string;
   reference: string | null;
   transactionType: 'DEBIT' | 'CREDIT';
@@ -203,6 +205,7 @@ export default function BankStatementDebitsSection({
   const [editingTxn, setEditingTxn] = useState<BankStatementTxnRecord | null>(null);
   const [editForm, setEditForm] = useState({
     transactionDateStr: '',
+    valueDateStr: '',
     description: '',
     reference: '',
     transactionType: 'DEBIT' as 'DEBIT' | 'CREDIT',
@@ -499,6 +502,7 @@ export default function BankStatementDebitsSection({
     setEditingTxn(tx);
     setEditForm({
       transactionDateStr: tx.transactionDateStr,
+      valueDateStr: tx.valueDateStr || '',
       description: tx.description,
       reference: tx.reference || '',
       transactionType: tx.transactionType,
@@ -527,6 +531,7 @@ export default function BankStatementDebitsSection({
         body: JSON.stringify({
           id: editingTxn.id,
           transactionDateStr: editForm.transactionDateStr,
+          valueDateStr: editForm.valueDateStr || null,
           description: editForm.description,
           reference: editForm.reference || null,
           transactionType: editForm.transactionType,
@@ -1082,7 +1087,14 @@ export default function BankStatementDebitsSection({
                               className="border border-emerald-400 rounded px-1.5 py-1 text-xs bg-white"
                             />
                           ) : (
-                            row.transactionDateStr
+                            <div>
+                              <div>{row.transactionDateStr}</div>
+                              {row.valueDateStr && row.valueDateStr !== row.transactionDateStr && (
+                                <div className="text-[10px] text-amber-700 font-semibold">
+                                  Val: {row.valueDateStr}
+                                </div>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="p-3 whitespace-nowrap">
@@ -1602,6 +1614,11 @@ export default function BankStatementDebitsSection({
                   >
                     <td className="p-3.5 font-mono font-semibold whitespace-nowrap">
                       <div>{tx.transactionDateStr}</div>
+                      {tx.valueDateStr && tx.valueDateStr !== tx.transactionDateStr && (
+                        <div className="text-[10px] text-amber-700 font-semibold">
+                          Value: {tx.valueDateStr}
+                        </div>
+                      )}
                       <span className="text-[10px] text-slate-400 font-normal">
                         {tx.statementOrder ? `#${tx.statementOrder} • ` : ''}{tx.id}
                       </span>
@@ -1761,7 +1778,7 @@ export default function BankStatementDebitsSection({
             </div>
 
             <form onSubmit={handleSaveEdit} className="space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Transaction Date *</label>
                   <input
@@ -1769,6 +1786,15 @@ export default function BankStatementDebitsSection({
                     required
                     value={editForm.transactionDateStr}
                     onChange={e => setEditForm({ ...editForm, transactionDateStr: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Value Date (Optional)</label>
+                  <input
+                    type="date"
+                    value={editForm.valueDateStr}
+                    onChange={e => setEditForm({ ...editForm, valueDateStr: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
                   />
                 </div>

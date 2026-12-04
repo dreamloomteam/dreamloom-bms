@@ -510,6 +510,7 @@ model BankStatementTransaction {
   statementImport      BankStatementImport @relation(fields: [importId], references: [id], onDelete: Cascade)
   transactionDate      DateTime
   transactionDateStr   String
+  valueDateStr         String?
   statementOrder       Int                 @default(0)
   description          String
   reference            String?

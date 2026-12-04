@@ -128,7 +128,7 @@ export async function GET(request: NextRequest) {
       // Sheet 1: Transactions Ledger
       const ws = workbook.addWorksheet('Bank Statement & Debits');
       ws.addRow(['DREAMLOOM HOLDING LIMITED — BANK STATEMENT & DEBIT RECORDS']);
-      ws.mergeCells('A1:I1');
+      ws.mergeCells('A1:J1');
       ws.getCell('A1').font = { name: FONT_FAMILY, size: 14, bold: true, color: { argb: BRAND_GREEN_ARGB } };
       ws.getRow(1).height = 28;
       ws.addRow([`Generated: ${generatedAt} | Sort: ${sortOrderLabel} | Filter: Type=${txType}, Month=${month}, Year=${year}${exactDate ? `, Date=${exactDate}` : ''}`]);
@@ -138,6 +138,7 @@ export async function GET(request: NextRequest) {
       ws.addRow([
         'Record ID',
         'Transaction Date',
+        'Value Date',
         'Type',
         'Description / Details',
         'Reference Number',
@@ -146,7 +147,7 @@ export async function GET(request: NextRequest) {
         'Balance After (KES)',
         'Bank Account / Period',
       ]);
-      styleHeaderRow(ws.getRow(5), 9, BRAND_ROSE_ARGB);
+      styleHeaderRow(ws.getRow(5), 10, BRAND_ROSE_ARGB);
 
       let totalDebit = 0;
       let totalCredit = 0;
@@ -157,6 +158,7 @@ export async function GET(request: NextRequest) {
         const row = ws.addRow([
           t.id,
           t.transactionDateStr,
+          t.valueDateStr || t.transactionDateStr,
           t.transactionType,
           t.description,
           t.reference || '-',
@@ -165,7 +167,7 @@ export async function GET(request: NextRequest) {
           t.balanceAfter !== null && t.balanceAfter !== undefined ? t.balanceAfter : '-',
           [t.bankAccount, t.statementPeriod].filter(Boolean).join(' | ') || '-',
         ]);
-        styleDataRow(row, 9, idx % 2 === 0, [6, 7, 8]);
+        styleDataRow(row, 10, idx % 2 === 0, [7, 8, 9]);
       });
 
       const totalRow = ws.addRow([
@@ -174,17 +176,18 @@ export async function GET(request: NextRequest) {
         '',
         '',
         '',
+        '',
         Math.round(totalDebit * 100) / 100,
         Math.round(totalCredit * 100) / 100,
         '',
         '',
       ]);
-      for (let c = 1; c <= 9; c++) {
+      for (let c = 1; c <= 10; c++) {
         const cell = totalRow.getCell(c);
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_GREEN_ARGB } };
         cell.font = { name: FONT_FAMILY, size: 10, bold: true, color: { argb: BRAND_GREEN_ARGB } };
         cell.border = cellBorder;
-        if (c === 6 || c === 7) {
+        if (c === 7 || c === 8) {
           cell.numFmt = '#,##0.00';
           cell.alignment = { horizontal: 'right' };
         }
@@ -193,6 +196,7 @@ export async function GET(request: NextRequest) {
       ws.columns = [
         { width: 20 },
         { width: 16 },
+        { width: 14 },
         { width: 10 },
         { width: 42 },
         { width: 22 },

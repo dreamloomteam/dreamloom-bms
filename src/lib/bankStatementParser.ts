@@ -5,6 +5,7 @@ export interface ExtractedBankTransaction {
   tempId: string;
   statementOrder: number; // Original 1-based position on bank statement (preserves same-day order)
   transactionDateStr: string; // YYYY-MM-DD
+  valueDateStr?: string | null; // Optional YYYY-MM-DD when statement has separate Value Date column
   description: string;
   reference: string | null;
   transactionType: 'DEBIT' | 'CREDIT';
@@ -243,9 +244,26 @@ function isFooterOrBoilerplateLine(line: string): boolean {
   if (/computer\s+generated\s+statement/i.test(s)) return true;
   if (/produced\s+for\s+your\s+personal\s+use/i.test(s)) return true;
   if (/contact\s+us\s+for\s+24\s+hours/i.test(s)) return true;
+  if (/do\s+you\s+need\s+foreign\s+exchange\s+services/i.test(s)) return true;
+  if (/^uncleared\s+cheques\s*:/i.test(s)) return true;
   if (/^page\s+\d+\s*(\/|of)\s*\d+$/i.test(s)) return true;
   if (/^\d{1,2}\/\d{1,2}\/\d{4}\s+page\s+\d+\s*(\/|of)\s*\d+$/i.test(s)) return true;
   return false;
+}
+
+function parseShortValueDate(val: string, fallbackYear: number): string | null {
+  const full = parseStatementDate(val);
+  if (full) return full;
+  const s = String(val || '').trim();
+  const shortMatch = s.match(/^(\d{1,2})[/.-](\d{1,2})$/);
+  if (shortMatch) {
+    const d = Number(shortMatch[1]);
+    const m = Number(shortMatch[2]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && fallbackYear >= 1990 && fallbackYear <= 2100) {
+      return `${fallbackYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  return null;
 }
 
 function extractMetadataFromLines(lines: string[]): { bankAccount: string | null; statementPeriod: string | null } {
@@ -258,8 +276,8 @@ function extractMetadataFromLines(lines: string[]): { bankAccount: string | null
 
     if (!bankAccount) {
       const accMatch =
-        line.match(/(?:Equity|NCBA|KCB|Co-?operative|Absa|Stanbic|I&M|DTB|Family|Bank)[^,\n]{0,40}?(?:A\/C|Acc(?:ount)?\s*(?:No|Number|#)?[:.\s-]*[A-Z0-9-]{6,24})/i) ||
-        line.match(/(?:A\/C|Account\s*(?:No|Number|#)?)\s*[:.-]?\s*([A-Z0-9-]{6,24})/i);
+        line.match(/(?:Equity|NCBA|KCB|Co-?operative|Absa|Stanbic|I&M|DTB|Family|Bank)[^,\n]{0,40}?(?:A\/C(?:\s*No\.?)?|Acc(?:ount)?\s*(?:No\.?|Number|#)?[:.\s-]*[A-Z0-9-]{6,24})/i) ||
+        line.match(/(?:A\/C(?:\s*No\.?)?|Account\s*(?:No\.?|Number|#)?)\s*[:.-]?\s*([A-Z0-9-]{6,24})/i);
       if (accMatch) {
         bankAccount = accMatch[0].replace(/\s+/g, ' ').trim();
       }
@@ -267,9 +285,9 @@ function extractMetadataFromLines(lines: string[]): { bankAccount: string | null
 
     if (!statementPeriod) {
       const periodMatch =
+        line.match(/From\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[/-]\w+[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\s+(?:to\s*:?|-)\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[/-]\w+[/-]\d{2,4}|\d{4}-\d{2}-\d{2})/i) ||
         line.match(/(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\s*(?:-|to)\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})/i) ||
-        line.match(/(?:Statement\s*Period|Period|Date\s*Range)\s*[:.-]?\s*(.{6,60})/i) ||
-        line.match(/From\s+(\d{1,2}[/-]\w+[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\s+(?:to|-)\s+(\d{1,2}[/-]\w+[/-]\d{2,4}|\d{4}-\d{2}-\d{2})/i);
+        line.match(/(?:Statement\s*Period|Period|Date\s*Range)\s*[:.-]?\s*(.{6,60})/i);
       if (periodMatch) {
         statementPeriod = (periodMatch[1] && periodMatch[2] ? `${periodMatch[1]} - ${periodMatch[2]}` : periodMatch[1] || periodMatch[0])
           .replace(/\s+/g, ' ')
@@ -432,12 +450,28 @@ function detectSpreadsheetColumns(row: any[]): ColumnMap | null {
 }
 
 function extractReferenceFromText(text: string): string | null {
+  // 1. Equity Bank App / M-Pesa 13-char hex references (e.g. A86E63ACCAE6B, A48BC7F94B2CF, A6F8EE24F7395)
+  const eqHex = text.match(/(?:^|[\s/:-])(A[0-9A-F]{12})(?:$|[\s/:-])/);
+  if (eqHex && /[0-9]/.test(eqHex[1]) && /[A-F]/.test(eqHex[1])) {
+    return eqHex[1];
+  }
+
+  // 2. M-Pesa 10-char alphanumeric receipt codes (e.g. UK5GM132XY, UKAC51SF69, UKDLY1UXP2)
+  const mpesaTokens = text.match(/\b([A-Z][A-Z0-9]{9})\b/g);
+  if (mpesaTokens) {
+    for (const tok of mpesaTokens) {
+      if (/[A-Z]/.test(tok) && /[0-9]/.test(tok) && !/^(07|01|254)\d{7,9}$/.test(tok)) {
+        return tok;
+      }
+    }
+  }
+
+  // 3. Explicit prefixed references or standard alphanumeric bank references
   const m =
-    text.match(/\b(?:REF|TXN|TRN|CHQ|MPESA|EFT|RTGS|FT|EQ)[-:\s#]*([A-Z0-9]{5,20})\b/i) ||
-    text.match(/\b([A-Z]{2,4}[0-9]{5,12})\b/) ||
-    text.match(/\b([A-Z0-9]{10})\b/);
+    text.match(/\b(?:REF|TXN|TRN|CHQ|EFT|RTGS|FT|EQ)[-:\s#]+([A-Z0-9]{5,20})\b/i) ||
+    text.match(/\b([A-Z]{2,4}[0-9]{5,12})\b/);
   if (!m) return null;
-  const candidate = (m[0] || m[1] || '').replace(/^(REF|TXN|TRN)[:\s#]+/i, '').trim();
+  const candidate = (m[1] || m[0] || '').replace(/^(REF|TXN|TRN)[:\s#]+/i, '').trim();
   if (/^(07|01|254)\d{7,9}$/.test(candidate)) return null;
   if (/^\d+$/.test(candidate) && candidate.length < 6) return null;
   return candidate.length >= 4 ? candidate : null;
@@ -689,7 +723,7 @@ interface PdfTextItem {
 }
 
 interface PdfColumnSpan {
-  key: 'description' | 'reference' | 'date' | 'credit' | 'debit' | 'amount' | 'balance';
+  key: 'description' | 'reference' | 'date' | 'valueDate' | 'credit' | 'debit' | 'amount' | 'balance';
   x: number;
   right: number;
   minX: number;
@@ -699,7 +733,8 @@ interface PdfColumnSpan {
 function classifyPdfColumnHeader(text: string): PdfColumnSpan['key'] | null {
   const h = text.toLowerCase().replace(/[^a-z0-9/() ]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!h) return null;
-  if (h === 'date' || h.includes('trans date') || h.includes('transaction date') || h.includes('posting date') || h.includes('value date') || h === 'txn date') return 'date';
+  if (h === 'value' || h === 'value date' || h === 'val date') return 'valueDate';
+  if (h === 'date' || h.includes('trans date') || h.includes('transaction date') || h.includes('posting date') || h === 'txn date') return 'date';
   if (h.includes('reference') || h === 'ref' || h === 'payment' || h.includes('payment ref') || h.includes('ref no') || h.includes('cheque') || h.includes('doc no') || h.includes('txn id') || h.includes('trans id')) return 'reference';
   if (h.includes('transaction details') || h.includes('description') || h.includes('particulars') || h.includes('narration') || h.includes('details') || h.includes('memo') || h === 'transaction') return 'description';
   if (h.includes('debit') || h === 'dr' || h.includes('money out') || h.includes('paid out') || h.includes('withdrawal') || h.includes('outflow')) return 'debit';
@@ -713,6 +748,7 @@ function classifyPdfColumnHeader(text: string): PdfColumnSpan['key'] | null {
  * Multi-page coordinate-aware PDF bank statement parser.
  * Handles:
  * - Vertically centered Value Dates with wrapped multi-line descriptions ABOVE and BELOW the anchor row (Equity Bank layout)
+ * - Separate Date + Value columns (preserving original Value Date while sorting by actual Transaction Date)
  * - Right-aligned small amounts (e.g. 02.26, 14.16, 59.76, 76.51) using column right-edge bands + exact running-balance cross-checks
  * - Multi-page headers & footer disclaimer stripping
  * - Exact original statementOrder preservation + chronological sorting (Oldest to Newest)
@@ -817,7 +853,12 @@ async function parsePdfBuffer(
   }
 
   const getCol = (key: PdfColumnSpan['key']) => colSpans.find(c => c.key === key);
-  const dateCol = getCol('date');
+  const explicitDateCol = getCol('date');
+  const explicitValueDateCol = getCol('valueDate');
+  // When a statement only has "Value Date" (e.g. Statement 1), treat it as the primary transaction date column.
+  // When both "Date" and "Value" exist (e.g. Equity Statement of Account), keep them separate so Value Date is preserved intact!
+  const dateCol = explicitDateCol || explicitValueDateCol;
+  const valueDateCol = explicitDateCol ? explicitValueDateCol : undefined;
   const refCol = getCol('reference');
   const descCol = getCol('description');
   const creditCol = getCol('credit');
@@ -894,8 +935,16 @@ async function parsePdfBuffer(
       if (isFooterOrBoilerplateLine(line)) continue;
       if (pageFooterY > 0 && y <= pageFooterY + 2) continue;
 
-      // Capture Opening Balance line
-      if (/^(opening\s+balance|balance\s+b\/f|balance\s+brought\s+forward)/i.test(line)) {
+      // Capture Opening Balance line (either explicit label or standalone balance-only row at top of table)
+      const isBalanceOnlyOpeningRow =
+        openingBalance === null &&
+        tableRows.length === 0 &&
+        items.length <= 2 &&
+        balanceCol &&
+        items.every(it => it.x >= balanceCol.minX - 6) &&
+        items.some(it => isLikelyMonetaryAmount(it.str));
+
+      if (/^(opening\s+balance|balance\s+b\/f|balance\s+brought\s+forward)/i.test(line) || isBalanceOnlyOpeningRow) {
         const lastNum = [...items].reverse().find(it => isLikelyMonetaryAmount(it.str));
         if (lastNum) {
           const val = parseAmountCell(lastNum.str).value;
@@ -907,8 +956,8 @@ async function parsePdfBuffer(
         continue;
       }
 
-      // Capture Statement Total / Closing Balance footer row
-      if (/^(total|totals|grand\s+total|closing\s+balance|balance\s+c\/f)/i.test(line)) {
+      // Capture Statement Total / Page Total / Grand Total / Closing Balance footer row
+      if (/^(total|totals|page\s+total|grand\s+total|closing\s+balance|balance\s+c\/f)/i.test(line)) {
         const nums = items.filter(it => isLikelyMonetaryAmount(it.str)).sort((a, b) => a.x - b.x);
         if (nums.length === 3 && creditCol && debitCol && balanceCol) {
           if (creditCol.x < debitCol.x) {
@@ -940,10 +989,11 @@ async function parsePdfBuffer(
       tableRows.push({ y, items, line });
     }
 
-    // 3. Identify Dated Anchor Rows (each actual transaction row has a Value Date)
+    // 3. Identify Dated Anchor Rows (each actual transaction row has a Transaction Date)
     interface AnchorTx {
       y: number;
       dateStr: string;
+      valueDateStr: string | null;
       reference: string | null;
       debitAmount: number;
       creditAmount: number;
@@ -973,10 +1023,11 @@ async function parsePdfBuffer(
 
       if (!dateItem) {
         // Undated line — belongs to the Transaction Details of the vertically closest anchor row!
-        // Only collect items in the description region (left of reference/date columns)
-        const maxDescX = refCol ? refCol.x - 4 : dateCol ? dateCol.x - 4 : 9999;
+        // Only collect items in the description region (left of reference/date columns when description is leftmost)
+        const maxDescX = refCol ? refCol.x - 4 : dateCol && (!descCol || descCol.x < dateCol.x) ? dateCol.x - 4 : Math.min(debitCol?.minX ?? 9999, creditCol?.minX ?? 9999);
+        const minDescX = descCol && dateCol && descCol.x > dateCol.x ? descCol.minX - 4 : 0;
         const descText = tr.items
-          .filter(it => it.x < maxDescX && !isFooterOrBoilerplateLine(it.str))
+          .filter(it => it.x >= minDescX && it.x < maxDescX && !isFooterOrBoilerplateLine(it.str))
           .map(it => it.str)
           .join(' ')
           .trim();
@@ -987,8 +1038,10 @@ async function parsePdfBuffer(
       }
 
       const dateStr = parseStatementDate(dateItem.str)!;
+      const txnYear = Number(dateStr.slice(0, 4)) || new Date().getFullYear();
 
-      // Extract Reference, Description on anchor Y, and Numeric Amount items
+      // Extract optional Value Date, Reference, Description on anchor Y, and Numeric Amount items
+      let valueDateStr: string | null = null;
       const refParts: string[] = [];
       const inlineDescParts: string[] = [];
       const numericItems: PdfTextItem[] = [];
@@ -1002,6 +1055,14 @@ async function parsePdfBuffer(
 
       for (const it of tr.items) {
         if (it === dateItem) continue;
+
+        if (valueDateCol && it.x >= valueDateCol.minX - 4 && it.x <= valueDateCol.maxX + 4) {
+          const parsedValDate = parseShortValueDate(it.str, txnYear);
+          if (parsedValDate) {
+            valueDateStr = parsedValDate;
+            continue;
+          }
+        }
 
         const inNumericRegion =
           numericRegionStartX < Infinity
@@ -1100,6 +1161,7 @@ async function parsePdfBuffer(
       anchors.push({
         y: tr.y,
         dateStr,
+        valueDateStr,
         reference: refParts.join(' ').trim() || null,
         debitAmount: debitVal,
         creditAmount: creditVal,
@@ -1168,6 +1230,7 @@ async function parsePdfBuffer(
         tempId: `ROW-${rowCounter}`,
         statementOrder: rowCounter,
         transactionDateStr: anc.dateStr,
+        valueDateStr: anc.valueDateStr,
         description,
         reference,
         transactionType,

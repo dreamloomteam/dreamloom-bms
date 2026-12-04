@@ -95,27 +95,50 @@ export async function POST(request: Request) {
       },
     });
 
-    // 3. Check each extracted transaction against already-saved transactions by dedupFingerprint
+    // 3. Check each extracted transaction against already-saved transactions by dedupFingerprint OR semantic match
     const fingerprints = Array.from(new Set(parsed.transactions.map(t => t.dedupFingerprint)));
+    const txnDates = Array.from(new Set(parsed.transactions.map(t => t.transactionDateStr)));
     const existingTxns = fingerprints.length > 0
       ? await prisma.bankStatementTransaction.findMany({
-          where: { dedupFingerprint: { in: fingerprints } },
+          where: {
+            OR: [
+              { dedupFingerprint: { in: fingerprints } },
+              { transactionDateStr: { in: txnDates } },
+            ],
+          },
           select: {
             id: true,
             dedupFingerprint: true,
             transactionDateStr: true,
+            transactionType: true,
             reference: true,
             debitAmount: true,
             creditAmount: true,
+            balanceAfter: true,
           },
         })
       : [];
 
     const existingFpMap = new Map(existingTxns.map(t => [t.dedupFingerprint, t]));
+    const normRef = (r?: string | null) => (r || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     let dbDuplicateCount = 0;
 
     const enrichedTransactions = parsed.transactions.map(tx => {
-      const existingMatch = existingFpMap.get(tx.dedupFingerprint);
+      let existingMatch = existingFpMap.get(tx.dedupFingerprint);
+      if (!existingMatch) {
+        const txAmt = tx.transactionType === 'DEBIT' ? tx.debitAmount : tx.creditAmount;
+        const txRef = normRef(tx.reference);
+        existingMatch = existingTxns.find(e => {
+          if (e.transactionDateStr !== tx.transactionDateStr) return false;
+          if (e.transactionType !== tx.transactionType) return false;
+          const eAmt = e.transactionType === 'DEBIT' ? Number(e.debitAmount) : Number(e.creditAmount);
+          if (Math.abs(eAmt - txAmt) > 0.01) return false;
+          const eRef = normRef(e.reference);
+          if (txRef.length >= 4 && eRef.length >= 4 && txRef === eRef) return true;
+          if (tx.balanceAfter !== null && e.balanceAfter !== null && Math.abs(Number(e.balanceAfter) - tx.balanceAfter) <= 0.01) return true;
+          return false;
+        });
+      }
       if (existingMatch) {
         dbDuplicateCount++;
         return {

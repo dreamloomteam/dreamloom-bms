@@ -594,6 +594,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
       await prisma.$executeRawUnsafe(`ALTER TABLE "BankStatementImport" ADD COLUMN IF NOT EXISTS "openingBalance" DOUBLE PRECISION;`);
       await prisma.$executeRawUnsafe(`ALTER TABLE "BankStatementImport" ADD COLUMN IF NOT EXISTS "closingBalance" DOUBLE PRECISION;`);
       await prisma.$executeRawUnsafe(`ALTER TABLE "BankStatementTransaction" ADD COLUMN IF NOT EXISTS "statementOrder" INTEGER NOT NULL DEFAULT 0;`);
+      await prisma.$executeRawUnsafe(`ALTER TABLE "BankStatementTransaction" ADD COLUMN IF NOT EXISTS "valueDateStr" TEXT;`);
       await prisma.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "BankStatementTransaction_dedupFingerprint_key" ON "BankStatementTransaction"("dedupFingerprint");`);
       await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BankStatementTransaction_transactionDate_idx" ON "BankStatementTransaction"("transactionDate");`);
       await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BankStatementTransaction_date_order_idx" ON "BankStatementTransaction"("transactionDate", "statementOrder");`);
